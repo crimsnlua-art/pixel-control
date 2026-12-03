@@ -7,6 +7,8 @@ import android.util.LruCache
 import android.util.Size
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -53,6 +55,7 @@ import com.pixelrelay.core.ConfirmAllText
 import com.pixelrelay.core.PhotoBadge
 import com.pixelrelay.core.PhotoBadges
 import com.pixelrelay.core.PhotoFilter
+import com.pixelrelay.core.PhotoSelection
 import com.pixelrelay.core.RemoteCommand
 import com.pixelrelay.core.SendState
 import com.pixelrelay.core.db.SendEntry
@@ -69,6 +72,26 @@ object ThumbCache {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount / 1024
     }
 
+    /** 미디어가 바뀔 때마다 올라가는 번호: 썸네일 칸이 다시 읽도록 하는 키 */
+    var version by androidx.compose.runtime.mutableIntStateOf(0)
+        private set
+
+    fun invalidate() { cache.evictAll(); version++ }
+
+    /** 원본이 MediaStore 에 있는지 따로 확인한다. 권한·읽기 오류는 UNKNOWN(= "폰에서 지움"으로 표시하지 않음). */
+    suspend fun presence(ctx: Context, uri: String): com.pixelrelay.core.Presence = withContext(Dispatchers.IO) {
+        try {
+            val c = ctx.contentResolver.query(Uri.parse(uri), arrayOf(android.provider.MediaStore.MediaColumns._ID), null, null, null)
+            if (c == null) com.pixelrelay.core.Presence.UNKNOWN
+            else {
+                val q = c.use { if (it.moveToFirst()) com.pixelrelay.core.Presence.PRESENT else com.pixelrelay.core.Presence.MISSING }
+                // 전체 미디어 읽기 권한이 있을 때만 빈 결과를 "없음"으로 본다(부분 사진 접근 허용이면 UNKNOWN)
+                val full = PermLists.media().all { androidx.core.content.ContextCompat.checkSelfPermission(ctx, it) == android.content.pm.PackageManager.PERMISSION_GRANTED }
+                com.pixelrelay.core.ThumbVerdict.presenceOf(q, full)
+            }
+        } catch (e: Exception) { com.pixelrelay.core.Presence.UNKNOWN }
+    }
+
     suspend fun get(ctx: Context, uri: String): Bitmap? {
         cache.get(uri)?.let { return it }
         val bmp = withContext(Dispatchers.IO) {
@@ -82,9 +105,18 @@ object ThumbCache {
 @Composable
 private fun Thumb(entry: SendEntry, modifier: Modifier = Modifier) {
     val ctx = LocalContext.current
-    val bmp by produceState<ImageBitmap?>(null, entry.uri) { value = ThumbCache.get(ctx, entry.uri)?.asImageBitmap() }
-    Box(modifier.background(Color(0xFFE4E2DA))) {
+    // 불러오기가 끝났는데 그림이 없으면(원본이 이 폰에서 지워짐) 빈 칸 대신 글자를 보여 준다
+    var gone by remember(entry.uri) { mutableStateOf(false) }
+    val ver = ThumbCache.version
+    val bmp by produceState<ImageBitmap?>(null, entry.uri, ver) {
+        val b = ThumbCache.get(ctx, entry.uri)?.asImageBitmap()
+        // 썸네일을 못 읽었다고 곧바로 "지움"으로 보지 않는다: 원본이 MediaStore 에 없다고 확인될 때만
+        gone = com.pixelrelay.core.ThumbVerdict.showGone(b != null, if (b == null) ThumbCache.presence(ctx, entry.uri) else com.pixelrelay.core.Presence.PRESENT)
+        value = b
+    }
+    Box(modifier.background(Color(0xFFE4E2DA)), contentAlignment = Alignment.Center) {
         bmp?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+        if (gone) Text("폰에서 지움", fontSize = 11.sp, color = Color(0xFF5F5E5A))
     }
 }
 
@@ -95,6 +127,7 @@ fun BadgeDot(b: PhotoBadge, size: Int = 22) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SenderPhotos() {
     val ctx = LocalContext.current
@@ -105,7 +138,20 @@ fun SenderPhotos() {
     var confirmSha by remember { mutableStateOf<String?>(null) }
     var confirmAll by remember { mutableStateOf(false) }
     var allMsg by remember { mutableStateOf("") }
+    var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var confirmDelete by remember { mutableStateOf<List<String>?>(null) }
+    var selMsg by remember { mutableStateOf("") }
     val confirmState by poll(3000) { Graph.confirmAllTracker.state() }
+
+    // 사진·영상이 바뀌면 썸네일 캐시를 비우고 다시 읽는다
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        val obs = object : android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) { ThumbCache.invalidate() }
+        }
+        ctx.contentResolver.registerContentObserver(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true, obs)
+        ctx.contentResolver.registerContentObserver(android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, obs)
+        onDispose { ctx.contentResolver.unregisterContentObserver(obs) }
+    }
 
     val all = entries.orEmpty()
     val counts = remember(all) { PhotoFilter.counts(all.map { it.state }) }
@@ -115,6 +161,33 @@ fun SenderPhotos() {
     PhotosContent(
         filter = sel, counts = counts, onFilter = { sel = it },
         extra = {
+            if (selected.isNotEmpty()) {
+                val plan = PhotoSelection.plan(all.filter { it.sha in selected })
+                Column(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("${selected.size}장 선택", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { selected = emptySet() }) { Text("선택 해제") }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(enabled = plan.canExclude, onClick = {
+                            val shas = plan.waiting
+                            selected = emptySet()
+                            scope.launch { val n = Graph.senderLedger.excludeWaiting(shas).size; selMsg = "${n}장을 보내지 않기로 했습니다." }
+                        }) { Text("보내지 않기", fontSize = 12.sp) }
+                        OutlinedButton(enabled = plan.canSendSelected, onClick = {
+                            val shas = plan.waiting
+                            selected = emptySet()
+                            scope.launch {
+                                com.pixelrelay.sender.ManualSendSet(Graph.meta).add(shas)
+                                SenderScheduler.runNow(Graph.app, false)
+                                selMsg = "선택한 ${shas.size}장을 보냅니다."
+                            }
+                        }) { Text("선택한 사진 보내기", fontSize = 12.sp) }
+                        OutlinedButton(enabled = plan.canDeleteFromPixel, onClick = { confirmDelete = plan.received }) { Text("픽셀에서 지우기", fontSize = 12.sp) }
+                    }
+                    if (plan.ignored > 0) Text("전송 중·포토 확인됨·문제 사진 ${plan.ignored}장은 이 동작에서 제외됩니다.", fontSize = 11.sp)
+                }
+            } else if (selMsg.isNotEmpty()) Text(selMsg, fontSize = 12.sp)
             if (sel == PhotoFilter.PROBLEM && unknownCount > 0) {
                 OutlinedButton(onClick = { confirmAll = true }, modifier = Modifier.padding(bottom = 6.dp)) { Text("원인 불명 ${unknownCount}개 모두 확정") }
             }
@@ -129,8 +202,18 @@ fun SenderPhotos() {
             horizontalArrangement = Arrangement.spacedBy(3.dp), verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
             items(shown, key = { it.sha }) { e ->
-                Box(Modifier.aspectRatio(1f).clickable { detail = e }) {
+                val isSel = e.sha in selected
+                Box(Modifier.aspectRatio(1f).combinedClickable(
+                    onClick = { if (selected.isNotEmpty()) selected = if (isSel) selected - e.sha else selected + e.sha else detail = e },
+                    onLongClick = { selected = if (isSel) selected - e.sha else selected + e.sha },
+                )) {
                     Thumb(e, Modifier.fillMaxSize())
+                    if (isSel) {
+                        Box(Modifier.fillMaxSize().background(Color(0x663366CC)))
+                        Box(Modifier.align(Alignment.TopStart).padding(5.dp).size(22.dp).clip(CircleShape).background(Color(0xFF3366CC)), contentAlignment = Alignment.Center) {
+                            Text("✓", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
                     PhotoBadges.of(e.state)?.let { Box(Modifier.align(Alignment.BottomEnd).padding(5.dp)) { BadgeDot(it) } }
                 }
             }
@@ -176,6 +259,30 @@ fun SenderPhotos() {
         )
     }
 
+    confirmDelete?.let { shas ->
+        AlertDialog(
+            onDismissRequest = { confirmDelete = null },
+            title = { Text("픽셀에서 지우기") },
+            text = { Text(PhotoSelection.deleteConfirmText(shas.size)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDelete = null
+                    selected = emptySet()
+                    scope.launch {
+                        selMsg = try {
+                            var route = ""
+                            for (chunk in shas.chunked(RemoteCommand.MAX_SHAS)) {
+                                route = Graph.senderCommands.send(RemoteCommand(RemoteCommand.DELETE_RECEIVED, id = java.util.UUID.randomUUID().toString(), shas = chunk))
+                            }
+                            SenderScheduler.runNow(Graph.app, false)   // 픽셀 장부 변화를 바로 받아 온다
+                            "픽셀에 지우기 요청을 보냈습니다($route). 픽셀이 실제로 지운 사진만 목록에서 사라집니다."
+                        } catch (e: Exception) { "픽셀에 명령을 보내지 못했습니다: ${FailureText.korean(e, LocalNetworkPermission.granted(ctx))}" }
+                    }
+                }) { Text("지우기") }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("취소") } },
+        )
+    }
     if (confirmAll) {
         AlertDialog(
             onDismissRequest = { confirmAll = false },

@@ -36,6 +36,7 @@ class SettingsStore(private val ctx: Context) {
         private val VIDEO_MOBILE = booleanPreferencesKey("videoOverMobile")
         private val DAILY_LIMIT = longPreferencesKey("dailyLimitBytes")
         private val SEND_FROM = longPreferencesKey("sendFromSec")
+        private val AUTO_SEND = booleanPreferencesKey("autoSend")
         private val PAIR_HOST = stringPreferencesKey("pairHost")
         private val PAIR_KEY = stringPreferencesKey("pairKey")
         private val RECV_KEYS = stringSetPreferencesKey("receiverPairedKeys")
@@ -75,6 +76,7 @@ class SettingsStore(private val ctx: Context) {
             dailyLimitBytes = p[DAILY_LIMIT] ?: d.dailyLimitBytes,
             roleSetAtSec = p[ROLE_AT] ?: 0L,
             sendFromSec = p[SEND_FROM],
+            autoSend = p[AUTO_SEND] ?: d.autoSend,
         )
     }
 
@@ -89,6 +91,7 @@ class SettingsStore(private val ctx: Context) {
             it[PHOTO_MOBILE] = s.photoOverMobile
             it[VIDEO_MOBILE] = s.videoOverMobile
             it[DAILY_LIMIT] = s.dailyLimitBytes
+            it[AUTO_SEND] = s.autoSend
         }
     }
 

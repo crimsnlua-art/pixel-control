@@ -215,6 +215,8 @@ data class RemoteCommand(
     val sha: String? = null,
     /** sendNow: 이번 배치 sha 목록. 이들이 받기 장부에 오를 때까지(최대 24시간) 강제 수신 유지. */
     val expectShas: List<String> = emptyList(),
+    /** deleteReceived: 픽셀에서 지울 sha 목록 */
+    val shas: List<String> = emptyList(),
 ) {
     fun toJson(): JSONObject {
         val o = JSONObject().put("type", type)
@@ -222,6 +224,7 @@ data class RemoteCommand(
         if (id != null) o.put("id", id)
         if (sha != null) o.put("sha", sha)
         if (expectShas.isNotEmpty()) o.put("expectShas", JSONArray(expectShas))
+        if (shas.isNotEmpty()) o.put("shas", JSONArray(shas))
         return o
     }
 
@@ -244,7 +247,13 @@ data class RemoteCommand(
         /** 장부 전체 스냅숏을 드라이브에 올려 달라는 요청. 파괴적이지 않다(commandId 는 붙는다). */
         const val SYNC_LEDGER = "syncLedger"
 
-        val DESTRUCTIVE = setOf(CONFIRM_VANISHED, RESEND_VANISHED, CONFIRM_ALL_VANISHED)
+        /** 사용자가 고른 사진을 픽셀에서 지움(픽셀 장부 PUBLISHED·자기 폴더·sha 일치인 것만). 파괴적. */
+        const val DELETE_RECEIVED = "deleteReceived"
+
+        /** deleteReceived 한 번에 받는 최대 sha 수 */
+        const val MAX_SHAS = 500
+
+        val DESTRUCTIVE = setOf(CONFIRM_VANISHED, RESEND_VANISHED, CONFIRM_ALL_VANISHED, DELETE_RECEIVED)
 
         /** commandId 를 반드시 요구하고 한 번만 처리하는 명령 */
         val ONCE_ONLY = DESTRUCTIVE + FREE_UP_SPACE + SYNC_LEDGER
@@ -255,6 +264,7 @@ data class RemoteCommand(
             id = o.optString("id").ifEmpty { null },
             sha = o.optString("sha").ifEmpty { null },
             expectShas = o.optJSONArray("expectShas")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList(),
+            shas = o.optJSONArray("shas")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList(),
         )
     }
 }

@@ -16,6 +16,8 @@ import com.pixelrelay.core.CleanupPlanner
 import com.pixelrelay.core.ScreenSnapshot
 import com.pixelrelay.core.SnapNode
 import com.pixelrelay.core.CleanupSession
+import com.pixelrelay.core.HomeReturnGuard
+import com.pixelrelay.core.SessionPoller
 import com.pixelrelay.core.PhotosOpen
 import com.pixelrelay.ui.PhotosLink
 import kotlinx.coroutines.MainScope
@@ -31,16 +33,50 @@ class PhotosCleanupService : AccessibilityService() {
         const val CLASS_NAME = "com.pixelrelay.receiver.PhotosCleanupService"
         private const val MAX_NODES = 2000
         private const val MAX_DEPTH = 80
+        @Volatile var instance: PhotosCleanupService? = null
+        private var wakeLock: PowerManager.WakeLock? = null
+        internal fun holdWakeLock(wl: PowerManager.WakeLock) { wakeLock = wl }
+        internal fun releaseWakeLock() { try { wakeLock?.takeIf { it.isHeld }?.release() } catch (e: Exception) { }; wakeLock = null }
     }
+
+    private val pollScope = MainScope()
+    private var pollJob: kotlinx.coroutines.Job? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         Graph.init(applicationContext)
         // 받기 역할이 아니면 쓰지 않는다(보내기 폰에서 켜져 있어도 스스로 끈다)
-        if (kotlinx.coroutines.runBlocking { Graph.settings.role() } != com.pixelrelay.ui.SettingsStore.ROLE_RECEIVER) disableSelf()
+        if (kotlinx.coroutines.runBlocking { Graph.settings.role() } != com.pixelrelay.ui.SettingsStore.ROLE_RECEIVER) { disableSelf(); return }
+        instance = this
+        // 포토 공간 확보 화면이 이미 열려 있으면 접근성 이벤트가 새로 오지 않으므로, 세션 동안 1초마다 직접 검사한다
+        pollJob?.cancel()
+        pollJob = pollScope.launch {
+            SessionPoller.run(
+                activeId = { CleanupSession.activeId(Graph.clock.nowMs()) },
+                check = { rid -> checkNow(rid) },
+                sleep = { kotlinx.coroutines.delay(it) },
+            )
+        }
     }
 
     override fun onInterrupt() {}
+
+    override fun onUnbind(intent: android.content.Intent?): Boolean {
+        pollJob?.cancel(); pollJob = null
+        if (instance === this) instance = null
+        return super.onUnbind(intent)
+    }
+
+    /** 지금 보이는 창이 포토이면 눌러 본다(이벤트 경로와 같은 판정). */
+    private fun checkNow(rid: Long) {
+        val root = rootInActiveWindow ?: return
+        if (root.packageName?.toString() != CleanupButton.PHOTOS_PACKAGE) return
+        CleanupSession.noteSeen(rid, Graph.clock.nowMs())
+        press(rid, root)
+    }
+
+    /** 백그라운드 액티비티 시작 예외(접근성 서비스가 바인딩된 앱)를 쓰도록 서비스 컨텍스트로 연다. */
+    fun openPhotosFromService(): PhotosOpen = PhotosLink.openFreeUp(this)
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
@@ -98,11 +134,49 @@ class AndroidCleanupDevice(private val ctx: Context) : CleanupDevice {
 
     override fun screenOn(): Boolean = (ctx.getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive
 
-    override fun openPhotos(): PhotosOpen = PhotosLink.openFreeUp(ctx)
+    override fun openPhotos(): PhotosOpen = PhotosCleanupService.instance?.openPhotosFromService() ?: PhotosLink.openFreeUp(ctx)
+
+    override fun keyguardLocked(): Boolean = (ctx.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager).isKeyguardLocked
+
+    @Suppress("DEPRECATION")
+    override fun wakeScreen(maxMs: Long) = synchronized(WAKE_LOCK_GUARD) {
+        PhotosCleanupService.releaseWakeLock()
+        Companion.cancelPendingHome()   // 새 요청이 시작되면 이전 요청의 홈 복귀 콜백은 취소
+        val pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
+        val wl = pm.newWakeLock(
+            PowerManager.FULL_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP or PowerManager.ON_AFTER_RELEASE,
+            "pixelrelay:cleanup",
+        )
+        wl.acquire(maxMs)
+        PhotosCleanupService.holdWakeLock(wl)
+    }
+
+    override fun releaseScreen() = synchronized(WAKE_LOCK_GUARD) { PhotosCleanupService.releaseWakeLock() }
+
+    /** 우리가 켠 화면에서 열었던 포토를 닫는다(홈). 화면은 시스템 시간 초과로 꺼진다. */
+    override fun cancelPendingHome() = synchronized(WAKE_LOCK_GUARD) { Companion.cancelPendingHome() }
+
+    override fun closePhotos(rid: Long) {
+        val svc = PhotosCleanupService.instance ?: return
+        synchronized(WAKE_LOCK_GUARD) {
+            Companion.cancelPendingHome()
+            val gen = CleanupSession.generation()   // 정산(cancelIf) 뒤의 세대: 이후 새 요청이 시작되면 바뀐다
+            val r = Runnable {
+                // 그사이 새 공간 확보 요청이 시작됐으면(세대가 바뀜·활성 요청 있음) 홈으로 보내지 않는다
+                if (HomeReturnGuard.shouldGoHome(gen, CleanupSession.generation(), CleanupSession.activeId(Graph.clock.nowMs()))) svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+            }
+            pendingHome = r
+            HOME_HANDLER.postDelayed(r, 5_000L)
+        }
+    }
 
     override fun notifyManual() = Notifs.postCleanupNeeded(ctx)
 
     companion object {
+        private val WAKE_LOCK_GUARD = Any()
+        private val HOME_HANDLER = android.os.Handler(android.os.Looper.getMainLooper())
+        private var pendingHome: Runnable? = null
+        private fun cancelPendingHome() { pendingHome?.let { HOME_HANDLER.removeCallbacks(it) }; pendingHome = null }
         fun isAccessibilityOn(ctx: Context): Boolean {
             val on = Settings.Secure.getInt(ctx.contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, 0) == 1
             if (!on) return false

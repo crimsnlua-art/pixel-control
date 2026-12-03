@@ -145,9 +145,13 @@ class CommandHandler(
     private val freeUp: (suspend () -> CommandResult)? = null,
     /** 장부 전체 스냅숏을 드라이브에 올리라는 요청(실제 업로드는 뒤에서 하고 바로 돌아온다). 없으면 SYNC_LEDGER 는 실패로 답한다. */
     private val snapshot: (() -> Unit)? = null,
+    /** deleteReceived 가 파일을 지울 때 쓰는 저장소. 없으면 이 명령은 실패로 답한다. */
+    private val sink: MediaSink? = null,
 ) {
     companion object {
         const val KEY_CMD_IDS = "processedCommandIds"
+        /** 사용자 삭제 시점에 장부에 있던 드라이브 사본 ID(콤마 구분): meta 키 접두어 + sha */
+        const val DEL_COPIES = "delCopies:"
         const val ID_KEEP_MS = 7 * 24 * 3_600_000L
     }
 
@@ -175,6 +179,7 @@ class CommandHandler(
     suspend fun handle(cmd: RemoteCommand, remote: Boolean): CommandResult {
         if (cmd.type == RemoteCommand.FREE_UP_SPACE) return handleFreeUp(cmd)
         if (cmd.type == RemoteCommand.SYNC_LEDGER) return handleSyncLedger(cmd)
+        if (cmd.type == RemoteCommand.DELETE_RECEIVED) return handleDeleteReceived(cmd)
         if (cmd.type !in RemoteCommand.DESTRUCTIVE) return dispatch(cmd, remote)
         val id = cmd.id
         if (id.isNullOrBlank()) return CommandResult(false, "commandId 필요")
@@ -264,6 +269,68 @@ class CommandHandler(
             if (done.isEmpty()) CommandResult(false, "대상 없음") else CommandResult(true, "${done.size}개를 포토 확인됨으로 확정", done)
         }
         else -> CommandResult(false, "알 수 없는 명령")
+    }
+
+    /**
+     * "픽셀에서 지우기"(되돌릴 수 없는 파일 삭제라 DB 트랜잭션 안에서 하지 않는다):
+     * (a) 한 트랜잭션: commandId 소비 + 대상(PUBLISHED·자기가 지운 적 없음·경로 있음)을 DELETING 으로 표시하고 그 시점의 드라이브 사본 ID 를 기록 -> 커밋
+     * (b) 트랜잭션 밖: [MediaSink.deleteOwn] (격리 -> 해시 확인 -> 삭제)
+     * (c) 항목마다 결과 확정: 지움 -> USER_DELETED, 못 지움 -> PUBLISHED 로 되돌림.
+     * 중간에 앱이 죽으면 [recoverDeleting] 이 DELETING 항목을 이어서 처리한다.
+     */
+    private suspend fun handleDeleteReceived(cmd: RemoteCommand): CommandResult {
+        val id = cmd.id
+        if (id.isNullOrBlank()) return CommandResult(false, "commandId 필요")
+        val s = sink ?: return CommandResult(false, "삭제 기능 없음")
+        val list = cmd.shas.distinct()
+        if (list.isEmpty()) return CommandResult(false, "sha 없음")
+        if (list.size > RemoteCommand.MAX_SHAS) return CommandResult(false, "한 번에 ${RemoteCommand.MAX_SHAS}개까지")
+        val marked = try {
+            idMutex.withLock {
+                ledger.inTransaction {
+                    if (!consumeCommandId(id)) throw Rollback(CommandResult(false, "이미 처리한 commandId"))
+                    val m = ArrayList<String>()
+                    for (sha in list) {
+                        if (!ReceiverCore.validSha(sha)) continue
+                        val e = ledger.get(sha) ?: continue
+                        if (e.stateEnum != RecvState.PUBLISHED || e.ownDeleted || e.path == null) continue
+                        ledger.putString(DEL_COPIES + sha, ledger.copies(sha).joinToString(",") { it.driveFileId })
+                        ledger.transition(sha, RecvState.DELETING)
+                        m += sha
+                    }
+                    if (m.isEmpty()) throw Rollback(CommandResult(false, "대상 없음"))
+                    m
+                }
+            }
+        } catch (rb: Rollback) { return rb.result }
+        val done = ArrayList<String>()
+        for (sha in marked) if (finishDelete(s, sha, recovery = false)) done += sha
+        for (sha in done) runCatching { confirmer.cleanAfterConfirm(sha) }   // 기록해 둔 사본만 정리
+        runCatching { snapshot?.invoke() }
+        return if (done.isEmpty()) CommandResult(false, "지우지 못함") else CommandResult(true, "${done.size}개를 픽셀에서 지움", done)
+    }
+
+    /** DELETING 항목 하나를 끝낸다. 지웠으면 true. recovery 면 원본·격리 파일이 모두 없을 때도 지운 것으로 확정한다. */
+    private suspend fun finishDelete(s: MediaSink, sha: String, recovery: Boolean): Boolean {
+        val e = ledger.get(sha) ?: return false
+        if (e.stateEnum != RecvState.DELETING) return false
+        val path = e.path
+        val out = if (path == null) DeleteOutcome.REFUSED else s.deleteOwn(path, sha, e.mediaId)
+        if (out == DeleteOutcome.PENDING) return false   // 격리 파일을 못 되돌림: DELETING 으로 남겨 recoverDeleting 이 이어받게 한다
+        val deleted = out == DeleteOutcome.DELETED || (out == DeleteOutcome.GONE && recovery)
+        ledger.transition(sha, if (deleted) RecvState.USER_DELETED else RecvState.PUBLISHED)
+        return deleted
+    }
+
+    /** 앱 시작 때: 삭제 진행 중으로 남은 항목을 이어서 처리한다(파일이 남았으면 지우고, 없으면 확정). */
+    suspend fun recoverDeleting() {
+        val s = sink ?: return
+        val done = ArrayList<String>()
+        for (e in ledger.all()) if (e.stateEnum == RecvState.DELETING) {
+            if (runCatching { finishDelete(s, e.sha, recovery = true) }.getOrDefault(false)) done += e.sha
+        }
+        for (sha in done) runCatching { confirmer.cleanAfterConfirm(sha) }
+        if (done.isNotEmpty()) runCatching { snapshot?.invoke() }
     }
 
     /** 최근 명령 결과(최대 20개)를 장부 옆에 쌓아 status.json 으로 내보낸다. */

@@ -262,5 +262,35 @@ v0.2 → v0.3: 설계 검토(`DESIGN_REVIEW.md`) 반드시 1~10 반영, 좋은 �
 - **한 트랜잭션**: 스냅숏 항목 반영 · lastSeq 체크포인트 · needsFull · 스냅숏 마커(`syncSnapSeenAt`·`syncSnapAppliedAt`)는 `LedgerSync.applyDriveDoc` 안 한 DB 트랜잭션이다(중간 실패 시 전부 되돌림).
 - **syncLedger 명령**: commandId 필수·7일 보관·1회 처리(공간 확보 명령과 같은 방식, `RemoteCommand.ONCE_ONLY`). 스냅숏 올리기는 동시에 하나만, 진행 중 요청은 합쳐 한 번만 더(`LedgerSnapshotWriter.publishCoalesced`).
 - **후속 실행**: 모두 확정 결과나 요청한 스냅숏을 기다리는 동안 `EngineReport.followUpSoon` 이 켜져 WorkManager 1회성 작업(`pr-followup`, 60초 뒤)을 예약한다. 결과 도착·스냅숏 도착·1시간 경과에서 멈춘다.
-- **자동 공간 확보 주기**(`AutoCleanPolicy.shouldRun`): 포토 확인 대기(PUBLISHED)가 있고 (a) 남은 공간 6GB 미만이면 30분 간격, 또는 (b) 도착 1시간 넘은 항목이 하나라도 있으면(가장 오래된 PUBLISHED 시각은 픽셀 장부 `oldestPublished`) 남은 공간과 무관하게 2시간 간격. 포토 확인은 공간 확보로 파일이 사라질 때만 되므로 공간이 넉넉하면 "포토 확인 대기" 숫자가 줄지 않던 문제를 막는다. 픽셀 홈 안내: "도착 1시간 뒤부터는 공간이 넉넉해도 2시간마다 자동 확인합니다".
+- **자동 공간 확보 주기**(`AutoCleanPolicy.shouldRun`): 포토 확인 대기(PUBLISHED)가 있고 남은 공간이 6GB 미만이면 30분 간격(0.3.2 에서 "도착 1시간 뒤 2시간 간격" 규칙은 요청 없이 넣은 것이라 제거).
 - **재검토 반영**: ① 허용되지 않는 전이는 `Transitions.allowed` 로 먼저 거르고 tryTransition 을 부르지 않는다(안쪽 트랜잭션 실패가 `applyDriveDoc` 전체를 롤백하던 문제). ② 0.3.0 에서 넘어온 장부(rseq 없음)는 처음 실행 때 고정 저장한 업그레이드 시점 체크포인트(meta `syncUpgradeFloor`)를 하한으로 써서, 그 이하 seq 의 오래된 스냅숏·변화 항목을 건너뛴다. ③ 스냅숏 대기: 최초 대기 시작(`syncWaitSince`, 후속 작업 1시간 만료 기준)과 마지막 요청(`syncReqAt`, 30분 간격 기준)을 분리. 스냅숏 반영 성공 시 대기 시작을 지우고, 따라잡았으면(needsFull 꺼짐) 마지막 요청도 지운다.
+
+## 22. 0.3.2: 화면 꺼짐 처리 · 여러 장 고르기 · 자동 보내기 스위치 (2026-12-03)
+- **되돌림**: 0.3.1 의 "도착 1시간 넘으면 공간과 무관하게 2시간마다 자동 확인" 규칙은 요청한 적 없는 것이라 제거. 자동 공간 확보는 PUBLISHED 가 있고 남은 공간 6GB 미만일 때 30분 간격만(`AutoCleanPolicy.shouldRun(free, published, lastAutoAt, now)`). 픽셀 홈 안내 문구도 원래대로.
+- **화면 꺼짐**(`ScreenPlan.decide(screenOn, keyguardLocked)`): 자동·원격 공간 확보 때 화면이 꺼져 있고 키가드 잠금이 없으면 `WAKE_AND_RUN`(`CleanupDevice.wakeScreen`: FULL_WAKE_LOCK|ACQUIRE_CAUSES_WAKEUP|ON_AFTER_RELEASE, 최대 2분30초만 유지), 잠금이 있으면 `NOTIFY`(기존 알림 경로, 결과 "NOTIFIED"). 켠 뒤 포토 열기는 접근성 서비스 인스턴스 컨텍스트로 연다(접근성 서비스가 바인딩된 앱의 백그라운드 시작 예외 이용). 요청이 끝나면(눌림·시간 초과·알림 전환) 우리가 켠 경우에만 wake lock 해제 + 5초 뒤 `GLOBAL_ACTION_HOME`; 화면은 시스템 시간 초과로 꺼진다. 사람이 누른 경우(UI)는 지금처럼 켜기 없이 연다. 결과 코드는 기존 그대로(화면을 켜서 실행해도 PRESSED 등).
+- **이미 열린 화면**: 접근성 서비스가 연결되면 `SessionPoller` 가 돈다. 활성 요청이 있는 동안만 1초마다 `rootInActiveWindow` 를 직접 검사해 기존 `press()` 판정(안전 문구·문제 문구·완전 탐색·대상 유일·금지 단어·직렬 경계)을 돌린다. 이벤트 경로도 그대로.
+- **보내지 않기**(사진 탭): 아직 안 보낸 항목(WAITING)만 이 폰 장부에서 SKIPPED, 사유 `USER_EXCLUDED`("보내지않음"). 전송 중·도착·그 밖 상태는 건드리지 않는다. SKIPPED 는 목록에서 숨겨진다(기존 규칙).
+- **픽셀에서 지우기**: 새 원격 명령 `deleteReceived`(`shas` 목록, 파괴적: commandId 필수·7일 보관·1회, 한 번에 500개). 픽셀(`CommandHandler.deleteReceived`)은 항목마다 받기 장부가 PUBLISHED 이고 우리가 지운 적 없는 것 → `MediaSink.deleteOwn(path, sha)`(저장 폴더 바로 아래 · 점 파일 아님 · 파일 내용 SHA-256 = sha 일 때만 파일 삭제 + MediaStore 항목 삭제) 성공 시에만 새 `RecvState.USER_DELETED`(끝 상태, PUBLISHED 에서만 전이)로 바꾼다. 다른 상태·폴더 밖·해시 불일치·없는 sha 는 건드리지 않고, 하나도 못 지우면 "대상 없음"(commandId 소비 안 됨). 커밋 뒤 드라이브 사본 정리(`Cleaner` 가 USER_DELETED 도 정리 대상) + 장부 스냅숏 업로드. 결과는 `commandResults` 로 돌아온다.
+- **보내는 폰 반영**: 변화·스냅숏의 `USER_DELETED` → `SendState.SKIPPED`(사유 `USER_DELETED`, 전이표에 RECEIVED→SKIPPED 추가). 이미 포토 확인된 항목은 되돌리지 않는다. 장부는 동기화로만 바뀐다(지우기 요청 즉시 바꾸지 않음).
+- **고르기 화면**(`PhotoSelection.plan`): 길게 눌러 선택 모드, 이후 탭으로 토글. "N장 선택" + 선택 해제, 버튼 3개: 보내지 않기·선택한 사진 보내기(WAITING 대상), 픽셀에서 지우기(RECEIVED 대상). 전송 중(SENDING_LAN/UPLOADING_DRIVE/IN_DRIVE)·포토 확인됨·문제는 선택은 되지만 어느 동작에서도 제외되고 안내 문구가 나온다. 지우기 확인 문구: "픽셀에서 N장을 지웁니다. 이미 구글 포토에 올라갔다면 포토에서는 지워지지 않으니 포토에서 직접 지우세요."
+- **폰에서 지움 표시**: 썸네일 불러오기가 끝났는데 그림이 없으면(원본이 이 폰에서 지워짐) 빈 칸 대신 "폰에서 지움" 글자.
+- **자동 보내기 스위치**(`SenderSettings.autoSend`, 기본 켜짐, DataStore `autoSend`, 설정 화면 "자동 보내기" 카드 + 저장 버튼): 끄면 스캔·등록은 계속하되 엔진이 대기 항목을 보내지 않는다. 직접 보내라고 한 것만 보낸다: 홈 "지금 보내기"(`runOnce(forceNow=true)`)는 안 끝난 항목 전부를 `ManualSendSet`(meta `manualSendShas`)에 넣고 보낸다(실패해 재시도할 때도 계속 보냄, 끝난 항목은 다음 실행에서 집합에서 뺌). 사진 탭 "선택한 사진 보내기"는 고른 WAITING 의 sha 만 집합에 넣고 한 번 실행(네트워크 조건은 일반 규칙). 홈 카드: 자동 보내기 꺼짐 + 대기 있음이면 "N장 대기 · 자동 보내기 꺼짐" "(지금 보내기로 보냄)".
+- **알려진 한계**: 지우기 명령의 결과 문구는 보내는 폰 화면에 따로 추적하지 않는다(요청 경로만 안내하고, 지워진 사진은 동기화로 목록에서 사라짐). 픽셀 삭제 때 파일 해시를 읽으므로 큰 영상은 시간이 걸릴 수 있다.
+- **버전**: versionCode 6, versionName 0.3.2.
+
+### 22-1. 교차검증 반영 (2026-12-03)
+- **삭제 3단계**(`CommandHandler.handleDeleteReceived`): (a) 한 트랜잭션에서 commandId 소비 + 대상(PUBLISHED·경로 있음)을 새 `RecvState.DELETING` 으로 표시하고 그 시점의 드라이브 사본 ID 를 meta(`delCopies:<sha>`)에 기록 → 커밋, (b) 트랜잭션 밖에서 `MediaSink.deleteOwn`, (c) 항목마다 확정(지움 → USER_DELETED, 못 지움 → PUBLISHED). 전이표: PUBLISHED→DELETING→USER_DELETED|PUBLISHED(PUBLISHED→USER_DELETED 직행 없음). 앱 시작 때 `recoverDeleting()` 이 DELETING 을 이어서 처리(파일 남음 → 지움, 원본·격리 모두 없음 → 확정). DELETING·USER_DELETED 는 포토 확인기(PUBLISHED 만 본다) 대상이 아니다.
+- **격리 삭제**(`FileMediaSink.deleteOwn`): 저장 폴더 바로 아래 파일만. 원자적 이름 바꾸기로 `.trash/<sha>` 에 격리 → 격리 파일 해시 확인 → 일치하면 MediaStore 항목을 장부의 mediaId 로만(그 id 의 경로가 원래 경로와 같고 원래 자리에 다른 파일이 없을 때만) 지우고 격리 파일 삭제. 불일치면 원래 이름으로 되돌린다(이름이 이미 쓰이면 `이름_sha8_restored`). 결과 `DeleteOutcome`(DELETED·GONE·REFUSED).
+- **드라이브 사본**: USER_DELETED 의 정리는 명령 시점에 기록된 사본 ID 만. 나중에 다른 폰이 올린 같은 sha 사본은 보존한다(일반 수신 규칙은 USER_DELETED 를 이미 받은 것으로 본다).
+- **전송 선점**: `LanSender`/`DriveSender` 는 네트워크 요청 전에 `SenderLedger.claim`(WAITING→SENDING_LAN / UPLOADING_DRIVE, 한 트랜잭션)으로 선점한다. 보내지 않기(WAITING 에서만 SKIPPED)와 동시에 일어나도 한쪽만 이기고, 선점 실패는 `Aborted`(아무것도 안 보냄). 세션 없이 끝난 드라이브 선점은 WAITING 으로 되돌려 경로를 고정하지 않는다.
+- **실행 중 설정**: 엔진은 파일마다 시작 직전 최신 `autoSend`·수동 승인(`ManualSendSet`)·장부 상태를 다시 확인한다. `ManualSendSet` 의 add/prune 은 하나의 Mutex 로 직렬화.
+- **화면 켜기**: wake lock 은 열기 실패·예외·취소·알림 전환·오래된 요청 교체 경로에서도 해제한다. 5초 뒤 홈 복귀 콜백은 새 요청 시작 때 취소되고, 실행 시 활성 요청이 있으면 홈으로 보내지 않는다(`HomeReturnGuard`).
+- **"폰에서 지움"**: 썸네일 실패만으로 판단하지 않고 ContentResolver 로 원본 존재를 따로 확인한다(없다고 확인된 경우만 표시, 권한·읽기 오류는 표시 안 함). 사진·영상 변경 알림(ContentObserver)이 오면 썸네일 캐시를 비우고 다시 읽는다.
+
+### 22-2. 재검토 반영 (2026-12-03)
+- **MediaStore 정리**: 행을 `ContentResolver.delete`(Android 10 에서는 연결된 실제 파일까지 지움)로 지우지 않는다. 실제 삭제는 검증한 격리 파일(`File.delete`)만, 인덱스는 원래 경로 `MediaScannerConnection.scanFile` 재스캔(`MediaIndex.rescan`)으로 정리한다. 격리 폴더 `.trash` 는 숨김 + `.nomedia`.
+- **격리 뒤 예외**: 해시 읽기 등에서 예외가 나도 원래 이름으로 복구(REFUSED). 복구도 못 하면 `DeleteOutcome.PENDING` → 장부는 DELETING 으로 남아 `recoverDeleting` 이 이어받는다.
+- **지금 보내기**: 시작 때 자동 보내기 설정과 무관하게 대기 전부를 `ManualSendSet` 에 기록(자동이 켜진 채 시작해 중간에 꺼도 이어 보냄).
+- **정산 순서**: `settle` 의 finally 에서 소유권(cancelIf 성공)을 확인해 화면 유지 해제·포토 닫기를 먼저 하고 그다음 activeRun 을 정리한다.
+- **홈 복귀**: 모든 새 요청 시작 때 이전 예약을 취소(`cancelPendingHome`), 콜백은 예약 때의 요청 세대(`CleanupSession.generation`)가 지금과 같고 활성 요청이 없을 때만 홈으로 간다.
+- **"폰에서 지움"**: 전체 미디어 읽기 권한이 확인될 때만 빈 조회를 없음으로 본다(부분 접근 허용이면 표시 안 함).

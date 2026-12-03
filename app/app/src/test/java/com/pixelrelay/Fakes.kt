@@ -51,6 +51,8 @@ class FakeIndex : MediaIndex {
     override fun scan(path: String, mime: String): Long { val id = next++; byPath[path] = id; return id }
     override fun idForPath(path: String): Long? = byPath[path]
     override fun hasId(id: Long): Boolean = byPath.containsValue(id)
+    val rescanned = ArrayList<String>()
+    override fun rescan(path: String) { rescanned += path; if (!java.io.File(path).exists()) byPath.remove(path) }
     fun removePath(path: String) { byPath.remove(path) }
     fun changeId(path: String): Long { val id = next++; byPath[path] = id; return id }
 }

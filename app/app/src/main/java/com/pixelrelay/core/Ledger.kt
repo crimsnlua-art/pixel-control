@@ -140,6 +140,33 @@ class SenderLedger(private val db: AppDb, private val clock: Clock) {
         true
     }
 
+    /**
+     * 사용자가 "보내지 않기": 아직 안 보낸 항목(WAITING)만 이 폰 장부에서 SKIPPED(USER_EXCLUDED)로 한다.
+     * 전송 중·도착·그 밖 상태는 건드리지 않는다. 바꾼 sha 목록을 돌려준다.
+     */
+    suspend fun excludeWaiting(shas: Collection<String>): List<String> = db.withTransaction {
+        val done = ArrayList<String>()
+        for (sha in shas) {
+            val cur = dao.get(sha) ?: continue
+            if (cur.stateEnum != SendState.WAITING) continue
+            transition(sha, SendState.SKIPPED, Reason.USER_EXCLUDED)
+            done += sha
+        }
+        done
+    }
+
+    /**
+     * 네트워크 요청 직전 선점: WAITING 이면 [to] 로 바꾸고 true, 이미 [to] 이면 true, 그 밖(보내지 않기·도착 등)이면 false.
+     * 읽기와 전이는 한 트랜잭션이라 "보내지 않기"(excludeWaiting)와 동시에 일어나도 한쪽만 이긴다.
+     */
+    suspend fun claim(sha: String, to: SendState, mutate: (SendEntry) -> SendEntry = { it }): Boolean = db.withTransaction {
+        val cur = dao.get(sha) ?: return@withTransaction false
+        if (cur.stateEnum == to) return@withTransaction true
+        if (cur.stateEnum != SendState.WAITING) return@withTransaction false
+        transition(sha, to, null, mutate)
+        true
+    }
+
     /** 자동으로 보낼 대상: 아직 도착하지 않은 것만. */
     suspend fun sendable(): List<SendEntry> = dao.sendable(clock.nowMs())
 

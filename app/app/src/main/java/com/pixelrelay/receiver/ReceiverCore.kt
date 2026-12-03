@@ -107,7 +107,7 @@ class ReceiverCore(
         var e = ledger.get(sha)
         if (e != null) {
             when (e.stateEnum) {
-                RecvState.PUBLISHED, RecvState.PHOTOS_CONFIRMED, RecvState.CLEANED, RecvState.VANISHED_UNKNOWN ->
+                RecvState.PUBLISHED, RecvState.PHOTOS_CONFIRMED, RecvState.CLEANED, RecvState.VANISHED_UNKNOWN, RecvState.USER_DELETED, RecvState.DELETING ->
                     return BeginResult.Already
                 RecvState.SKIPPED -> return BeginResult.NoSpace(sink.freeBytes(), true)
                 else -> {}

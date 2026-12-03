@@ -180,7 +180,7 @@ private fun SenderHome(onOpenConnect: () -> Unit) {
     }
     val latest = listOfNotNull(lan, drv).maxByOrNull { it.at }
     val online = PixelOnline.isOnline(latest?.at, System.currentTimeMillis())
-    val homeInput = SenderHomeInput.from(list, isPaired, online, scanPending ?: 0)
+    val homeInput = SenderHomeInput.from(list, isPaired, online, scanPending ?: 0, autoSendOff = sset?.autoSend == false)
     val (kind, card) = SenderHomeStatus.decide(homeInput)
 
     // 경고는 있을 때만(한 줄 배너, 누르면 전부)
@@ -301,6 +301,7 @@ private fun SenderSettingsScreen(onOpenWizard: () -> Unit, onOpenTrial: () -> Un
     var loaded by remember { mutableStateOf(false) }
     var photoMobile by remember { mutableStateOf(true) }
     var videoMobile by remember { mutableStateOf(false) }
+    var autoSend by remember { mutableStateOf(true) }
     var dailyMb by remember { mutableStateOf("2048") }
     var mode by remember { mutableStateOf(QueueMode.IMMEDIATE) }
     var thrGb by remember { mutableStateOf("10") }
@@ -322,7 +323,7 @@ private fun SenderSettingsScreen(onOpenWizard: () -> Unit, onOpenTrial: () -> Un
         val c = cur
         if (c != null && !loaded) {
             loaded = true
-            photoMobile = c.photoOverMobile; videoMobile = c.videoOverMobile; dailyMb = (c.dailyLimitBytes / (1024 * 1024)).toString()
+            photoMobile = c.photoOverMobile; videoMobile = c.videoOverMobile; autoSend = c.autoSend; dailyMb = (c.dailyLimitBytes / (1024 * 1024)).toString()
             backfill = c.backfillMode
             // 기본 날짜(30일 전)도 기기 시간대의 그 날 자정으로 맞춘다(날짜 선택기·저장값과 같은 기준)
             sinceSec = if (c.backfillMode == BackfillMode.SINCE) c.sendFromSec ?: 0L
@@ -367,6 +368,12 @@ private fun SenderSettingsScreen(onOpenWizard: () -> Unit, onOpenTrial: () -> Un
                 Text("지금 체크한 폴더에는 사진·영상이 ${n}개 있습니다.")
             }
         }
+        WhiteCard("자동 보내기") {
+            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Text("새 사진을 자동으로 보내기", Modifier.weight(1f)); Switch(autoSend, { autoSend = it })
+            }
+            Text("끄면 사진은 계속 확인해 '대기'로 모아 두고 자동으로 보내지 않습니다. 홈의 '지금 보내기'는 대기 중인 사진을 모두 보내고, 사진 탭에서 골라 보낼 수도 있습니다. 아래 '저장'을 눌러야 적용됩니다.", fontSize = 13.sp)
+        }
         WhiteCard("연결된 픽셀") {
             Text(if (pairing != null) "연결됨: ${pairing?.host?.ifEmpty { "(주소 자동 탐색)" }}" else "아직 연결하지 않았습니다.")
             OutlinedButton(onClick = onOpenConnect) { Text(if (pairing != null) "다시 연결" else "픽셀 연결") }
@@ -380,7 +387,7 @@ private fun SenderSettingsScreen(onOpenWizard: () -> Unit, onOpenTrial: () -> Un
                 Graph.settings.saveSender(
                     base.copy(
                         watchFolders = watch, excludeFolders = exclude,
-                        photoOverMobile = photoMobile, videoOverMobile = videoMobile,
+                        photoOverMobile = photoMobile, videoOverMobile = videoMobile, autoSend = autoSend,
                         dailyLimitBytes = (dailyMb.toLongOrNull() ?: 2048L) * 1024 * 1024,
                     ),
                 )

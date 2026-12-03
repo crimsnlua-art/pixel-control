@@ -159,7 +159,16 @@ class SenderEngine(
 
         // 전송
         val settingsNow = settings()
-        val entries = ledger.sendable().filter { !it.sha.startsWith("m") }
+        val sendable = ledger.sendable().filter { !it.sha.startsWith("m") }
+        // "지금 보내기"(forceNow)는 시작 때 자동 보내기 설정과 무관하게 대기 전부를 직접 보낸 것으로 기록한다(실행 중 자동을 꺼도 이어 보냄)
+        val manualSet = ManualSendSet(meta)
+        val open = ledger.unfinished().map { it.sha }.filter { !it.startsWith("m") }.toSet()
+        if (forceNow) manualSet.add(open)
+        manualSet.prune(open)
+        val entries = if (settingsNow.autoSend) sendable else {
+            val manual = manualSet.all()
+            sendable.filter { it.sha in manual }
+        }
         var driveQueue: Long? = null
         var driveRemaining: Long? = null
         var driveInfoTried = false
@@ -188,6 +197,8 @@ class SenderEngine(
                 }
             }
 
+            // 파일마다 시작 직전에 최신 설정을 다시 본다: 실행 중 자동 보내기를 껐거나(수동 승인 없음) 그새 보내지 않기 등으로 상태가 바뀌었으면 건너뛴다
+            if (!mayStart(e)) continue
             val route = RoutePlanner.decide(
                 PlanInput(e, net, lanOk, settingsNow, usage.today(), driveQueue, driveRemaining, forceNow),
             )
@@ -252,8 +263,16 @@ class SenderEngine(
         return EngineReport(scan, sent, lanWasOk, more, scan.recheckSoon, followUp)
     }
 
+    private suspend fun mayStart(e: SendEntry): Boolean {
+        val cur = ledger.get(e.sha) ?: return false
+        if (cur.stateEnum !in setOf(SendState.WAITING, SendState.SENDING_LAN, SendState.UPLOADING_DRIVE)) return false
+        if (settings().autoSend) return true
+        return e.sha in ManualSendSet(meta).all()
+    }
+
     private suspend fun handleLan(e: SendEntry, r: SendResult): Boolean {
         when (r) {
+            SendResult.Aborted -> {}
             is SendResult.Done -> { ledger.tryTransition(e.sha, SendState.RECEIVED); return true }
             is SendResult.Partial -> {}
             is SendResult.Network -> ledger.wait(e.sha, Reason.NETWORK, 30_000)
@@ -306,7 +325,18 @@ class SenderEngine(
     }
 
     private suspend fun handleDrive(e: SendEntry, r: DriveSendResult): Boolean {
+        try { return handleDriveInner(e, r) } finally {
+            // 선점만 하고 세션을 못 만든 채 끝났으면 대기로 돌려 LAN 도 다시 고를 수 있게 한다(드라이브 경로 고정 방지)
+            if (r !is DriveSendResult.Done && r !is DriveSendResult.Partial) {
+                val cur = ledger.get(e.sha)
+                if (cur != null && cur.stateEnum == SendState.UPLOADING_DRIVE && cur.driveSessionUri == null) ledger.tryTransition(e.sha, SendState.WAITING, cur.reason ?: Reason.NETWORK)
+            }
+        }
+    }
+
+    private suspend fun handleDriveInner(e: SendEntry, r: DriveSendResult): Boolean {
         when (r) {
+            DriveSendResult.Aborted -> {}
             is DriveSendResult.Done -> return true
             is DriveSendResult.Partial -> {}
             is DriveSendResult.Retry -> ledger.wait(e.sha, Reason.NETWORK, 5 * 60_000L)

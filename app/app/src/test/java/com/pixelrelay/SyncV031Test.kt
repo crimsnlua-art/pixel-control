@@ -290,19 +290,13 @@ class SyncV031Test {
     }
 
     @Test
-    fun `자동 공간 확보 - 공간이 넉넉해도 도착 1시간 넘은 항목이 있으면 2시간마다 실행`() {
+    fun `자동 공간 확보 - 공간이 넉넉하면 대기가 오래돼도 실행하지 않고 6GB 미만만 30분 간격`() {
         val now = 100_000_000L
-        val h = 3_600_000L
         val free = 13 * GB
-        assertTrue(AutoCleanPolicy.shouldRun(free, 166, 0, now, oldestPublishedAt = now - h))              // 처음 + 정확히 1시간
-        assertFalse(AutoCleanPolicy.shouldRun(free, 166, 0, now, oldestPublishedAt = now - h + 1))         // 1시간 안 된 항목만
-        assertFalse(AutoCleanPolicy.shouldRun(free, 166, 0, now, oldestPublishedAt = 0))                   // 시각 모름
-        assertFalse(AutoCleanPolicy.shouldRun(free, 0, 0, now, oldestPublishedAt = now - 5 * h))          // 대기 없음
-        assertFalse(AutoCleanPolicy.shouldRun(free, 166, now - 2 * h + 1, now, oldestPublishedAt = now - 5 * h)) // 2시간 간격
-        assertTrue(AutoCleanPolicy.shouldRun(free, 166, now - 2 * h, now, oldestPublishedAt = now - 5 * h))
-        // 공간 부족이면 예전처럼 30분 간격(도착 시각과 무관)
-        assertTrue(AutoCleanPolicy.shouldRun(5 * GB, 3, now - 30 * 60_000L, now, oldestPublishedAt = now - 60_000))
-        assertFalse(AutoCleanPolicy.shouldRun(5 * GB, 3, now - 30 * 60_000L + 1, now, oldestPublishedAt = now - 60_000))
+        assertFalse(AutoCleanPolicy.shouldRun(free, 166, 0, now))
+        assertFalse(AutoCleanPolicy.shouldRun(free, 166, now - 10 * 3_600_000L, now))
+        assertTrue(AutoCleanPolicy.shouldRun(5 * GB, 3, now - 30 * 60_000L, now))
+        assertFalse(AutoCleanPolicy.shouldRun(5 * GB, 3, now - 30 * 60_000L + 1, now))
     }
 
     // ---------- 재검토 지적 반영 ----------

@@ -66,6 +66,7 @@ class ReceiverRuntime(private val ctx: Context) {
         },
         // 드라이브 업로드는 뒤에서 한다(LAN 응답·명령 확인 루프를 붙잡지 않는다). 실패하면 보내는 폰이 나중에 다시 요청한다.
         snapshot = { scope.launch { try { snapshotWriter.publishCoalesced() } catch (e: Exception) { if (e is DriveAuthException) driveAuthProblem = true } } },
+        sink = g.sink,
     )
     private val driveRx = DriveReceiver(g.drive, core, g.recvLedger, cleaner, { configStore.get() }, g.clock)
 
@@ -99,6 +100,7 @@ class ReceiverRuntime(private val ctx: Context) {
         scope.launch { driveLoop() }
         scope.launch { reportLoop() }
         scope.launch { confirmLoop() }
+        scope.launch { runCatching { commands.recoverDeleting() } }   // 삭제 진행 중으로 남은 항목 복구
         scope.launch { autoCleanLoop() }
     }
 
@@ -230,13 +232,13 @@ class ReceiverRuntime(private val ctx: Context) {
         }
     }
 
-    // ---- 자동 공간 확보: 남은 공간 6GB 미만 + 포토 확인 대기 있음 (공간 부족) 30분 / 도착 1시간 뒤부터 2시간마다 ----
+    // ---- 자동 공간 확보: 남은 공간 6GB 미만 + 포토 확인 대기 있음 (공간 부족) 30분 ----
     private suspend fun autoCleanLoop() {
         while (scope.isActive) {
             try {
                 val now = g.clock.nowMs()
                 val last = g.recvLedger.getLong(CleanupKeys.AUTO_LAST_AT) ?: 0L
-                if (AutoCleanPolicy.shouldRun(g.sink.freeBytes(), g.recvLedger.counts().published, last, now, g.recvLedger.oldestPublished() ?: 0L)) {
+                if (AutoCleanPolicy.shouldRun(g.sink.freeBytes(), g.recvLedger.counts().published, last, now)) {
                     g.recvLedger.putLong(CleanupKeys.AUTO_LAST_AT, now)
                     cleanup.startAsync(CleanupTrigger.AUTO)
                 }

@@ -17,8 +17,13 @@ class Cleaner(
     suspend fun clean(sha: String): CleanResult {
         val e = ledger.get(sha) ?: return CleanResult.NOT_FOUND
         val st = e.stateEnum
-        if (st != RecvState.PHOTOS_CONFIRMED && st != RecvState.CLEANED) return CleanResult.NOT_CONFIRMED
-        val copies = ledger.copies(sha)
+        if (st != RecvState.PHOTOS_CONFIRMED && st != RecvState.CLEANED && st != RecvState.USER_DELETED) return CleanResult.NOT_CONFIRMED   // USER_DELETED = 사용자가 지운 항목의 드라이브 사본도 정리
+        var copies = ledger.copies(sha)
+        if (st == RecvState.USER_DELETED) {
+            // 사용자 삭제는 그 명령을 처리한 시점에 장부에 있던 사본만 지운다. 나중에 다른 폰이 올린 같은 sha 사본은 보존한다.
+            val ids = (ledger.getString(CommandHandler.DEL_COPIES + sha) ?: "").split(',').filter { it.isNotEmpty() }.toSet()
+            copies = copies.filter { it.driveFileId in ids }
+        }
         if (copies.isEmpty()) return CleanResult.NO_COPIES
         var allOk = true
         for (c in copies) {
@@ -38,7 +43,7 @@ class Cleaner(
     suspend fun cleanAllConfirmed() {
         for (e in ledger.all()) {
             val st = e.stateEnum
-            if (st == RecvState.PHOTOS_CONFIRMED || st == RecvState.CLEANED) clean(e.sha)
+            if (st == RecvState.PHOTOS_CONFIRMED || st == RecvState.CLEANED || st == RecvState.USER_DELETED) clean(e.sha)
         }
     }
 }

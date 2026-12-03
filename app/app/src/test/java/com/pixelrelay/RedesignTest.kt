@@ -215,7 +215,7 @@ class RedesignTest {
         assertEquals(1f, SpaceBar.fraction(20, 16), 0f)
         assertEquals(Tone.AMBER, SpaceBar.tone(5 * GB))
         assertEquals(Tone.TEAL, SpaceBar.tone(7 * GB))
-        assertEquals("6GB 아래로 내려가면 올라간 사진을 자동으로 비웁니다. 도착 1시간 뒤부터는 공간이 넉넉해도 2시간마다 자동 확인합니다", SpaceBar.hint())
+        assertEquals("6GB 아래로 내려가면 올라간 사진을 자동으로 비웁니다", SpaceBar.hint())
     }
 
     @Test fun `준비 상태는 기존 받기 마법사 단계를 그대로 쓴다`() {

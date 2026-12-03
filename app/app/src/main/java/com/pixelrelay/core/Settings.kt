@@ -16,6 +16,8 @@ data class SenderSettings(
     val roleSetAtSec: Long = 0,
     /** 기존 사진 보내기 기준 시각(초). null = 안 보냄(새로 찍은 것만), 0 = 전부, 그 밖 = 이 시각 이후. */
     val sendFromSec: Long? = null,
+    /** 자동 보내기(기본 켜짐). 끄면 스캔·등록은 계속하되 엔진이 대기 항목을 자동으로 보내지 않는다("지금 보내기"·선택 보내기만 보냄). */
+    val autoSend: Boolean = true,
 ) {
     /** 실제 스캔 시작점: 사용자가 고른 값, 안 보냄이면 역할 지정 시각. */
     val scanFromSec: Long get() = sendFromSec ?: roleSetAtSec

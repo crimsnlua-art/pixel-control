@@ -169,6 +169,9 @@ object CleanupSession {
     @Synchronized fun snapshot(rid: Long): CleanupSnap? =
         if (isCurrent(rid)) CleanupSnap(pressed, clickResult, seenAt > 0, block, noBackup) else null
 
+    /** 요청 세대: 새 요청·취소·종료마다 바뀐다(예약한 콜백이 오래된 것인지 가리는 데 쓴다). */
+    @Synchronized fun generation(): Long = id
+
     @Synchronized fun reset() { cancel() }
 }
 
@@ -177,21 +180,10 @@ object AutoCleanPolicy {
     const val LOW_FREE_BYTES = 6 * GB
     const val MIN_GAP_MS = 30 * 60_000L
 
-    /** 도착(PUBLISHED) 뒤 이 시간이 지난 항목이 있으면 남은 공간과 상관없이 정기 확인 대상 */
-    const val STALE_MS = 60 * 60_000L
-    const val STALE_GAP_MS = 2 * 3_600_000L
-
-    /**
-     * PUBLISHED(포토 확인 대기)가 있고, (a) 남은 공간 6GB 미만이면 마지막 자동 실행 후 30분, 또는
-     * (b) 도착 1시간 넘은 항목이 있으면(가장 오래된 PUBLISHED 시각 [oldestPublishedAt], 0 = 모름) 공간과 무관하게 2시간 경과 시 실행.
-     * 포토 확인은 공간 확보로 파일이 사라질 때만 되므로, 공간이 넉넉해도 정기적으로 확인해야 숫자가 줄어든다.
-     * lastAutoAt 0 = 한 번도 안 함.
-     */
-    fun shouldRun(freeBytes: Long, published: Int, lastAutoAt: Long, now: Long, oldestPublishedAt: Long = 0L): Boolean {
-        if (published <= 0) return false
-        val since = if (lastAutoAt <= 0L) Long.MAX_VALUE else now - lastAutoAt
-        if (freeBytes < LOW_FREE_BYTES && since >= MIN_GAP_MS) return true
-        return oldestPublishedAt > 0L && now - oldestPublishedAt >= STALE_MS && since >= STALE_GAP_MS
+    /** PUBLISHED(포토 확인 대기)가 있고 남은 공간이 6GB 미만이며, 마지막 자동 실행 후 30분이 지났을 때(lastAutoAt 0 = 한 번도 안 함). */
+    fun shouldRun(freeBytes: Long, published: Int, lastAutoAt: Long, now: Long): Boolean {
+        if (published <= 0 || freeBytes >= LOW_FREE_BYTES) return false
+        return lastAutoAt <= 0L || now - lastAutoAt >= MIN_GAP_MS
     }
 }
 
@@ -360,4 +352,61 @@ object CleanupPlanner {
 /** 드라이브 사용 여부를 아직 읽지 못했으면(null) 사용 중이 아닌 것으로 본다(경고가 잠깐 깜빡이는 것을 막는다). */
 object DriveKnown {
     fun used(loaded: Boolean?): Boolean = loaded == true
+}
+
+/** 화면 상태별 자동·원격 실행 방식(순수 함수). */
+enum class ScreenPlan {
+    /** 화면이 켜져 있다: 그대로 연다 */
+    RUN,
+
+    /** 화면이 꺼져 있고 잠금이 없다: 화면을 켜고 연다 */
+    WAKE_AND_RUN,
+
+    /** 화면이 꺼져 있고 잠금이 있다: 알림만 */
+    NOTIFY;
+
+    companion object {
+        fun decide(screenOn: Boolean, keyguardLocked: Boolean): ScreenPlan = when {
+            screenOn -> RUN
+            keyguardLocked -> NOTIFY
+            else -> WAKE_AND_RUN
+        }
+    }
+}
+
+/**
+ * 세션 중 주기 검사(순수 로직). 포토 화면이 이미 열려 있어 접근성 이벤트가 새로 안 오는 경우를 위해,
+ * 활성 요청이 있는 동안만 interval 마다 check(요청 식별자)를 부른다. 활성 요청이 없으면 아무것도 하지 않는다.
+ * cont() 가 false 가 되면 끝난다(서비스 종료).
+ */
+object SessionPoller {
+    const val INTERVAL_MS = 1_000L
+
+    suspend fun run(activeId: () -> Long, check: (Long) -> Unit, sleep: suspend (Long) -> Unit, cont: () -> Boolean = { true }) {
+        while (cont()) {
+            val rid = activeId()
+            if (rid != 0L) {
+                try { check(rid) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { /* 다음 검사 때 */ }
+            }
+            sleep(INTERVAL_MS)
+        }
+    }
+}
+
+/** 우리가 켠 화면에서 열었던 포토를 닫을 때(홈으로)의 판정(순수 함수): 그사이 새 요청이 시작됐으면 닫지 않는다. */
+object HomeReturnGuard {
+    /** 예약한 세대와 지금 세대가 같고 활성 요청이 없을 때만 홈으로 간다. */
+    fun shouldGoHome(scheduledGeneration: Long, currentGeneration: Long, activeRequestId: Long): Boolean =
+        scheduledGeneration == currentGeneration && activeRequestId == 0L
+}
+
+/** 썸네일을 못 읽었을 때 "폰에서 지움" 글자를 보일지(순수 함수): 원본이 MediaStore 에 없다고 확인된 경우만. 권한·읽기 오류(UNKNOWN)는 보이지 않는다. */
+enum class Presence { PRESENT, MISSING, UNKNOWN }
+
+object ThumbVerdict {
+    fun showGone(thumbLoaded: Boolean, presence: Presence): Boolean = !thumbLoaded && presence == Presence.MISSING
+
+    /** 빈 조회 결과는 전체 미디어 읽기 권한이 있을 때만 "없음"으로 본다(부분 접근 허용이면 안 보일 뿐일 수 있다). */
+    fun presenceOf(queried: Presence, fullMediaAccess: Boolean): Presence =
+        if (queried == Presence.MISSING && !fullMediaAccess) Presence.UNKNOWN else queried
 }

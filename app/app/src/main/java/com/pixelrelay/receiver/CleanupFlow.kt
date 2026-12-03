@@ -5,6 +5,7 @@ import com.pixelrelay.core.CleanupKeys
 import com.pixelrelay.core.CleanupResult
 import com.pixelrelay.core.CleanupSession
 import com.pixelrelay.core.PhotosOpen
+import com.pixelrelay.core.ScreenPlan
 import com.pixelrelay.core.Clock
 import com.pixelrelay.core.ReceiverLedger
 import kotlinx.coroutines.CoroutineScope
@@ -25,6 +26,21 @@ interface CleanupDevice {
 
     /** "공간 확보 필요 — 누르면 실행" 알림을 띄운다 */
     fun notifyManual()
+
+    /** 화면 잠금(키가드)이 걸려 있는가. 기본값 true = 모르면 잠금 있음으로 보고 알림 경로 */
+    fun keyguardLocked(): Boolean = true
+
+    /** 꺼진 화면을 켠다(최대 maxMs 만큼만 유지) */
+    fun wakeScreen(maxMs: Long) {}
+
+    /** 켜 둔 화면 유지를 해제한다(화면은 시스템 시간 초과로 꺼진다) */
+    fun releaseScreen() {}
+
+    /** 이전 요청이 예약해 둔 홈 복귀를 취소한다(새 요청이 시작될 때마다 부른다) */
+    fun cancelPendingHome() {}
+
+    /** 화면을 켜서 연 포토를 닫는다(홈으로). rid = 요청 식별자(새 요청이 시작됐으면 닫지 않는다) */
+    fun closePhotos(rid: Long) {}
 }
 
 enum class CleanupTrigger {
@@ -39,12 +55,12 @@ enum class CleanupTrigger {
 }
 
 /** 포토를 연 뒤 지켜볼 요청 한 건. id 는 CleanupSession 의 요청 식별자. merged = 이미 진행 중인 요청에 합쳐진 것(새로 열지 않았음). */
-data class CleanupRun(val id: Long, val startedAt: Long, val trigger: CleanupTrigger, val merged: Boolean = false)
+data class CleanupRun(val id: Long, val startedAt: Long, val trigger: CleanupTrigger, val merged: Boolean = false, val wokeScreen: Boolean = false)
 
 /**
  * 픽셀 자동 공간 확보 절차:
  * 1) 접근성이 꺼져 있으면 "권한 없음"을 기록하고(자동·원격이면 알림) 끝.
- * 2) 화면이 꺼져 있거나(자동·원격) 바로 열 수 없으면 "누르면 실행" 알림으로 대신한다. 알림으로 바꿀 때는 활성 요청을 무효화한다.
+ * 2) 화면이 꺼져 있고(자동·원격) 잠금이 없으면 화면을 켜고 실행한다(끝나면 해제·포토 닫기). 잠금이 있거나 바로 열 수 없으면 "누르면 실행" 알림으로 대신한다. 알림으로 바꿀 때는 활성 요청을 무효화한다.
  * 3) 이미 진행 중인 요청이 있으면 새로 열지 않고 합친다(실행 직렬화).
  * 4) recordButton()(CLEANUP_OPENED 와 같은 기록) -> 요청 시작 -> 포토를 연다.
  * 5) 접근성 서비스가 2분 안에 버튼을 누르면 "눌렀음"(누르기 실패면 CLICK_FAILED), 못 찾으면 "버튼 못 찾음"을 기록한다.
@@ -70,6 +86,13 @@ class CleanupFlow(
     @Volatile private var activeRun: CleanupRun? = null
 
     /** 결과 코드와 시각을 한 트랜잭션으로 저장한다. */
+    /** 진행 중이던 요청을 버린다. 우리가 켠 화면이면 유지(wake lock)도 해제한다. */
+    private fun clearActive() {
+        val r = activeRun
+        activeRun = null
+        if (r != null && r.wokeScreen) device.releaseScreen()
+    }
+
     private suspend fun saveResult(code: String) {
         val now = clock.nowMs()
         ledger.inTransaction {
@@ -111,7 +134,7 @@ class CleanupFlow(
 
     private suspend fun startLocked(trigger: CleanupTrigger): CleanupRun? {
         if (!device.accessibilityOn()) {
-            CleanupSession.cancel(); activeRun = null
+            CleanupSession.cancel(); clearActive()
             saveResult(CleanupResult.NO_PERMISSION)
             if (trigger == CleanupTrigger.UI) {
                 // 사람이 직접 눌렀으면 눌러 줄 수는 없어도 기존 버튼처럼 기록하고 포토를 열어 준다(사용자가 직접 실행)
@@ -120,8 +143,9 @@ class CleanupFlow(
             } else device.notifyManual()
             return null
         }
-        if (trigger != CleanupTrigger.UI && !device.screenOn()) {
-            CleanupSession.cancel(); activeRun = null   // 알림으로 바꾸므로 진행 중이던 요청도 더는 누르지 않는다
+        val plan = if (trigger == CleanupTrigger.UI) ScreenPlan.RUN else ScreenPlan.decide(device.screenOn(), device.keyguardLocked())
+        if (plan == ScreenPlan.NOTIFY) {
+            CleanupSession.cancel(); clearActive()   // 알림으로 바꾸므로 진행 중이던 요청도 더는 누르지 않는다
             saveResult(CleanupResult.NOTIFIED)
             device.notifyManual()
             return null
@@ -130,18 +154,28 @@ class CleanupFlow(
         if (cur != null) {
             // 결과 기록이 끝나(settle) activeRun 이 지워질 때까지는 진행 중으로 보고 합친다. 지켜보는 쪽이 사라진 요청만 오래되면 버린다.
             if (CleanupSession.isCurrent(cur.id) && clock.nowMs() - cur.startedAt <= CleanupGate.WINDOW_MS + STALE_GRACE_MS) return cur.copy(merged = true)
-            CleanupSession.cancel(); activeRun = null
+            CleanupSession.cancel(); clearActive()
         }
+        device.cancelPendingHome()
         confirmer.recordButton()
-        val now = clock.nowMs()
-        val id = CleanupSession.begin(now)
-        ledger.putLong(CleanupKeys.REQUEST_AT, now)
-        if (openAndNote() == PhotosOpen.FAILED) {
-            CleanupSession.cancelIf(id)
-            saveResult(CleanupResult.OPEN_FAILED)
-            return null
+        val wake = plan == ScreenPlan.WAKE_AND_RUN
+        if (wake) device.wakeScreen(CleanupGate.WINDOW_MS + STALE_GRACE_MS)
+        // 여기서부터 예외·실패로 끝나도 우리가 켠 화면 유지는 반드시 해제한다
+        var handedOver = false
+        try {
+            val now = clock.nowMs()
+            val id = CleanupSession.begin(now)
+            ledger.putLong(CleanupKeys.REQUEST_AT, now)
+            if (openAndNote() == PhotosOpen.FAILED) {
+                CleanupSession.cancelIf(id)
+                saveResult(CleanupResult.OPEN_FAILED)
+                return null
+            }
+            handedOver = true
+            return CleanupRun(id, now, trigger, wokeScreen = wake).also { activeRun = it }
+        } finally {
+            if (wake && !handedOver) device.releaseScreen()
         }
-        return CleanupRun(id, now, trigger).also { activeRun = it }
     }
 
     /**
@@ -162,6 +196,7 @@ class CleanupFlow(
      * 이미 대체되거나 취소된 오래된 요청은 아무것도 기록하지도 알리지도 않는다.
      */
     private suspend fun settle(run: CleanupRun, mode: Settle) = gate.withLock {
+        var owned = false
         try {
             val s = CleanupSession.snapshot(run.id) ?: return@withLock
             val reason = s.blockReason
@@ -174,15 +209,26 @@ class CleanupFlow(
                 else -> CleanupResult.NO_BUTTON
             }
             if (!CleanupSession.cancelIf(run.id)) return@withLock
+            owned = true
             saveResult(code)
             if (notify) device.notifyManual()
         } finally {
+            // 결과 저장·알림이 예외·취소로 끝나도 우리가 켠 화면 유지는 풀고 포토를 닫는다(소유권 확인 뒤), 그다음 activeRun 정리
+            if (owned && run.wokeScreen) { device.releaseScreen(); device.closePhotos(run.id) }
             if (activeRun?.id == run.id) activeRun = null
         }
     }
 
     /** 최대 2분 지켜보며 결과를 기록한다. */
     suspend fun watch(run: CleanupRun) {
+        try { watchLoop(run) } catch (e: Throwable) {
+            // 취소·예외로 지켜보기가 끝나도 우리가 켠 화면 유지는 풀어 둔다(이미 정산됐으면 아무 일도 없다)
+            if (run.wokeScreen && activeRun?.id == run.id) { activeRun = null; device.releaseScreen() }
+            throw e
+        }
+    }
+
+    private suspend fun watchLoop(run: CleanupRun) {
         while (clock.nowMs() - run.startedAt <= CleanupGate.WINDOW_MS) {
             val s = CleanupSession.snapshot(run.id)
             if (s == null) { settle(run, Settle.DONE); return }              // 취소됐거나 새 요청이 대신함(기록 없음)

@@ -30,6 +30,9 @@ sealed class SendResult {
     object Hot : SendResult()
     object OriginalGone : SendResult()
     data class Failed(val why: String, val bytes: Long) : SendResult()
+
+    /** 시작 직전 선점에 실패(보내지 않기 등): 아무것도 보내지 않았고 장부도 건드리지 않는다. */
+    object Aborted : SendResult()
 }
 
 internal fun skipFully(ins: InputStream, n: Long): Boolean {
@@ -63,6 +66,8 @@ class LanSender(
 ) {
     suspend fun send(e: SendEntry, api: PixelApi, deadlineMs: Long): SendResult {
         var sent = 0L
+        // 네트워크 요청 전에 WAITING -> SENDING_LAN 을 선점한다. 못 하면(보내지 않기 등) 아무것도 보내지 않는다.
+        if (!ledger.claim(e.sha, SendState.SENDING_LAN) { it.copy(route = "lan") }) return SendResult.Aborted
         try {
             val b = api.begin(e.sha, e.name, e.size, e.takenAt, e.mime)
             var offset = when (b) {
@@ -73,7 +78,7 @@ class LanSender(
                 is ApiBegin.NoSpace -> return SendResult.NoSpace(b.permanent)
                 is ApiBegin.Ok -> b.offset
             }
-            ledger.tryTransition(e.sha, SendState.SENDING_LAN) { it.copy(route = "lan", lanOffset = offset) }
+            ledger.patch(e.sha) { it.copy(route = "lan", lanOffset = offset) }
 
             var ins = source.openOriginal(e.uri) ?: return SendResult.OriginalGone
             try {
@@ -131,6 +136,9 @@ sealed class DriveSendResult {
     data class Retry(val bytes: Long, val why: String) : DriveSendResult()
     object OriginalGone : DriveSendResult()
     data class Failed(val why: String, val bytes: Long) : DriveSendResult()
+
+    /** 시작 직전 선점에 실패(보내지 않기 등): 아무것도 올리지 않았고 장부도 건드리지 않는다. */
+    object Aborted : DriveSendResult()
 }
 
 /** 드라이브 appDataFolder/queue 로 한 파일을 올린다(재개 가능 업로드, 설계서 7절). */
@@ -143,6 +151,8 @@ class DriveSender(
 ) {
     suspend fun send(e0: SendEntry, deadlineMs: Long): DriveSendResult {
         var sent = 0L
+        // 네트워크 요청 전에 WAITING -> UPLOADING_DRIVE 를 선점한다. 못 하면 아무것도 올리지 않는다.
+        if (!ledger.claim(e0.sha, SendState.UPLOADING_DRIVE) { it.copy(route = "drive") }) return DriveSendResult.Aborted
         try {
             var e = e0
             // 1) 같은 sha 가 이미 queue 에 있으면 업로드 없이 IN_DRIVE

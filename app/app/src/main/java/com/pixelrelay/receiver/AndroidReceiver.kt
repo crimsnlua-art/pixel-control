@@ -33,6 +33,11 @@ class AndroidMediaIndex(private val ctx: Context) : MediaIndex {
         return null
     }
 
+    @Suppress("DEPRECATION")
+    override fun rescan(path: String) {
+        MediaScannerConnection.scanFile(ctx, arrayOf(path), null, null)
+    }
+
     override fun hasId(id: Long): Boolean {
         ctx.contentResolver.query(
             ContentUris.withAppendedId(MediaStore.Files.getContentUri("external"), id),

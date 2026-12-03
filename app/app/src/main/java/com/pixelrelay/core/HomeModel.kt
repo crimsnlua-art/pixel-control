@@ -122,6 +122,8 @@ data class SenderHomeInput(
     val inDrive: Int = 0,
     /** 이 폰 대기 / 픽셀로 가는 중 / 포토 올라감 / 전체(건너뜀·시험 파일 제외). 단계 숫자 줄·전체 진행 막대용 */
     val stages: StageCounts = StageCounts(),
+    /** 자동 보내기가 꺼져 있는가(설정) */
+    val autoSendOff: Boolean = false,
 ) {
     companion object {
         private val open = setOf(
@@ -133,7 +135,7 @@ data class SenderHomeInput(
          * 장부에서 숫자를 뽑는다. 시험·수동 등록 파일(sha 가 m 으로 시작)은 뺀다(기존 SendProgress 와 같은 기준).
          * 이번 묶음 = 아직 안 끝난 파일 중 가장 먼저 등록된 시각 이후에 등록된 것들(끝난 것은 도착 수로 센다).
          */
-        fun from(entries: List<SendEntry>, paired: Boolean, pixelOnline: Boolean, scanPending: Int): SenderHomeInput {
+        fun from(entries: List<SendEntry>, paired: Boolean, pixelOnline: Boolean, scanPending: Int, autoSendOff: Boolean = false): SenderHomeInput {
             val mine = entries.filter { !it.sha.startsWith("m") }
             val opened = mine.filter { it.state in open }
             val cutoff = opened.minOfOrNull { it.createdAt }
@@ -154,6 +156,7 @@ data class SenderHomeInput(
                 problems = mine.count { it.state == SendState.FAILED.name || it.state == SendState.VANISHED_UNKNOWN.name },
                 resendPending = mine.count { it.state == SendState.RESEND_PENDING.name },
                 stages = StageCounts.of(mine.map { it.state }),
+                autoSendOff = autoSendOff,
             )
         }
     }
@@ -183,6 +186,11 @@ object SenderHomeStatus {
                 card = HomeCard("SENDING", "보내는 중 ${fmtCount(i.batchDone)} / ${fmtCount(total)}",
                     if (i.sendingViaDrive) "구글 드라이브로 보내는 중" else "집 와이파이로 보내는 중", Tone.BLUE,
                     if (total > 0) i.batchDone.toFloat() / total else 0f)
+            }
+            i.autoSendOff && i.waiting > 0 -> {
+                // 엔진이 자동으로 보내지 않는다: 아래 "곧 자동으로 보냅니다"류 안내가 거짓이 되지 않게 먼저 처리
+                k = SenderStatusKind.QUEUED
+                card = HomeCard("QUEUED_MANUAL", "${fmtCount(i.waiting)}장 대기 · 자동 보내기 꺼짐", "(지금 보내기로 보냄)", Tone.GRAY)
             }
             !i.pixelOnline -> {
                 k = SenderStatusKind.PIXEL_OFFLINE
@@ -342,7 +350,7 @@ object SpaceBar {
     /** 자동 비움 기준(6GB) 아래면 주의 색. */
     fun tone(free: Long): Tone = if (free < AutoCleanPolicy.LOW_FREE_BYTES) Tone.AMBER else Tone.TEAL
 
-    fun hint(): String = "${AutoCleanPolicy.LOW_FREE_BYTES / GB}GB 아래로 내려가면 올라간 사진을 자동으로 비웁니다. 도착 1시간 뒤부터는 공간이 넉넉해도 2시간마다 자동 확인합니다"
+    fun hint(): String = "${AutoCleanPolicy.LOW_FREE_BYTES / GB}GB 아래로 내려가면 올라간 사진을 자동으로 비웁니다"
 }
 
 // ---------------- 받는 픽셀: 준비 상태 체크리스트(기존 마법사 단계 재사용) ----------------
@@ -441,4 +449,29 @@ data class PairedDevice(val name: String, val pairedAtMs: Long) {
             return PairedDevice(s.substring(i + 1).ifEmpty { "기기" }, at)
         }
     }
+}
+
+// ---------------- 보내는 폰: 사진 탭 여러 장 고르기 ----------------
+
+/**
+ * 고른 사진들에 쓸 수 있는 동작(순수 함수).
+ * - 보내지 않기 / 선택한 사진 보내기: 아직 안 보낸 것(WAITING)만 대상.
+ * - 픽셀에서 지우기: 픽셀에 도착해 포토 확인 전(RECEIVED)인 것만 대상.
+ * - 전송 중(SENDING_LAN·UPLOADING_DRIVE·IN_DRIVE)·포토 확인됨·문제 항목은 어느 동작의 대상도 아니다(선택은 되지만 제외된다).
+ */
+data class SelectionPlan(val waiting: List<String>, val received: List<String>, val ignored: Int) {
+    val canExclude: Boolean get() = waiting.isNotEmpty()
+    val canSendSelected: Boolean get() = waiting.isNotEmpty()
+    val canDeleteFromPixel: Boolean get() = received.isNotEmpty()
+}
+
+object PhotoSelection {
+    fun plan(selected: List<SendEntry>): SelectionPlan {
+        val w = selected.filter { it.state == SendState.WAITING.name }.map { it.sha }
+        val r = selected.filter { it.state == SendState.RECEIVED.name }.map { it.sha }
+        return SelectionPlan(w, r, selected.size - w.size - r.size)
+    }
+
+    fun deleteConfirmText(n: Int): String =
+        "픽셀에서 ${fmtCount(n)}장을 지웁니다. 이미 구글 포토에 올라갔다면 포토에서는 지워지지 않으니 포토에서 직접 지우세요."
 }

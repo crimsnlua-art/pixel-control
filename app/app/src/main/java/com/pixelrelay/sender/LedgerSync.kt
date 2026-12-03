@@ -165,6 +165,7 @@ class LedgerSync(private val ledger: SenderLedger, private val meta: MetaStore) 
             // 픽셀이 다시 받기를 허용했음이 확인됨 -> RESEND_PENDING 일 때만 WAITING 으로
             "RESEND_REQUESTED" -> ledger.resendConfirmed(sha)
             "SKIPPED" -> move(sha, cur, SendState.SKIPPED, Reason.TOO_LARGE)
+            "USER_DELETED" -> move(sha, cur, SendState.SKIPPED, Reason.USER_DELETED)   // 픽셀이 사용자 요청으로 지움
             else -> {}
         }
     }
