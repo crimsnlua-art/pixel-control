@@ -228,31 +228,38 @@ class RealDriveApi(
         return parseFile(JSONObject(s))
     }
 
-    override suspend fun putStatus(json: String) {
-        var id = statusFileId
+    private var ledgerFileId: String? = null
+
+    private suspend fun putNamed(kind: String, name: String, json: String, cached: String?, setCached: (String?) -> Unit) {
+        var id = cached ?: list("appProperties has { key='kind' and value='$kind' }").firstOrNull()?.id
         if (id == null) {
-            id = list("appProperties has { key='kind' and value='${DriveNames.KIND_STATUS}' }").firstOrNull()?.id
-        }
-        if (id == null) {
-            statusFileId = createSmall(DriveNames.STATUS_NAME, DriveNames.KIND_STATUS, json).id
+            setCached(createSmall(name, kind, json).id)
             return
         }
         val r = exec { t ->
             Request.Builder().url("$UPLOAD/files/$id?uploadType=media").header("Authorization", "Bearer $t")
                 .patch(json.toRequestBody(JSON)).build()
         }
-        if (r.code == 404) { r.close(); statusFileId = null; putStatus(json); return }
+        if (r.code == 404) { r.close(); setCached(null); putNamed(kind, name, json, null, setCached); return }
         r.bodyOrThrow()
-        statusFileId = id
+        setCached(id)
     }
 
-    override suspend fun getStatus(): String? {
-        val id = statusFileId
-            ?: list("appProperties has { key='kind' and value='${DriveNames.KIND_STATUS}' }").firstOrNull()?.id
-            ?: return null
-        statusFileId = id
+    private suspend fun getNamed(kind: String, cached: String?, setCached: (String?) -> Unit): String? {
+        val id = cached ?: list("appProperties has { key='kind' and value='$kind' }").firstOrNull()?.id ?: return null
+        setCached(id)
         return exec { t -> Request.Builder().url("$API/files/$id?alt=media").header("Authorization", "Bearer $t").build() }.bodyOrThrow()
     }
+
+    override suspend fun putStatus(json: String) =
+        putNamed(DriveNames.KIND_STATUS, DriveNames.STATUS_NAME, json, statusFileId) { statusFileId = it }
+
+    override suspend fun getStatus(): String? = getNamed(DriveNames.KIND_STATUS, statusFileId) { statusFileId = it }
+
+    override suspend fun putLedgerSnapshot(json: String) =
+        putNamed(DriveNames.KIND_LEDGER, DriveNames.LEDGER_NAME, json, ledgerFileId) { ledgerFileId = it }
+
+    override suspend fun getLedgerSnapshot(): String? = getNamed(DriveNames.KIND_LEDGER, ledgerFileId) { ledgerFileId = it }
 
     override suspend fun createCommand(id: String, json: String) {
         createSmall(DriveNames.commandName(id), DriveNames.KIND_COMMAND, json)

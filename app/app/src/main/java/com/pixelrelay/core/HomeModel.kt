@@ -56,7 +56,7 @@ object PhotoBadges {
         SendState.UPLOADING_DRIVE.name -> "구글 드라이브에 올리는 중입니다."
         SendState.IN_DRIVE.name -> "드라이브에 올렸습니다. 픽셀이 가져가길 기다립니다."
         SendState.RESEND_PENDING.name -> "다시 보내기를 요청했습니다. 픽셀이 확인하길 기다립니다."
-        SendState.RECEIVED.name -> "픽셀에 도착했습니다. 구글 포토가 올리면 '올라감'으로 바뀝니다."
+        SendState.RECEIVED.name -> "픽셀에 도착했습니다. 포토 업로드 여부는 픽셀 공간 확보 때 확인되어 '올라감'으로 바뀝니다."
         SendState.PHOTOS_CONFIRMED.name -> "구글 포토에 원본으로 올라갔습니다."
         SendState.VANISHED_UNKNOWN.name -> "픽셀에서 이유 없이 사라졌습니다. 포토에 올라갔는지 확인한 뒤 확정하거나 다시 보내세요."
         SendState.FAILED.name -> "보내지 못했습니다." + (reason?.let { " (${it})" } ?: "")
@@ -87,7 +87,7 @@ enum class PhotoFilter(val label: String) {
 
 // ---------------- 보내는 폰: 홈 상태 카드 ----------------
 
-enum class SenderStatusKind { NOT_PAIRED, SENDING, PIXEL_OFFLINE, PIXEL_FULL, WAIT_WIFI, QUEUED, RESEND_WAIT, NEEDS_CHECK, SCANNING, AT_PIXEL, ALL_DONE }
+enum class SenderStatusKind { NOT_PAIRED, SENDING, PIXEL_OFFLINE, PIXEL_FULL, WAIT_WIFI, QUEUED, IN_DRIVE_WAIT, RESEND_WAIT, NEEDS_CHECK, SCANNING, AT_PIXEL, ALL_DONE }
 
 data class HomeCard(
     val kind: String,
@@ -118,6 +118,10 @@ data class SenderHomeInput(
     val problems: Int = 0,
     /** 다시 보내기 요청 중(픽셀 확인 대기) 수 */
     val resendPending: Int = 0,
+    /** 드라이브에 올렸고 픽셀이 가져가길 기다리는 수(보낼 차례와 따로 센다) */
+    val inDrive: Int = 0,
+    /** 이 폰 대기 / 픽셀로 가는 중 / 포토 올라감 / 전체(건너뜀·시험 파일 제외). 단계 숫자 줄·전체 진행 막대용 */
+    val stages: StageCounts = StageCounts(),
 ) {
     companion object {
         private val open = setOf(
@@ -139,7 +143,8 @@ data class SenderHomeInput(
                 pixelOnline = pixelOnline,
                 sending = opened.count { it.state == SendState.SENDING_LAN.name || it.state == SendState.UPLOADING_DRIVE.name },
                 sendingViaDrive = opened.any { it.state == SendState.UPLOADING_DRIVE.name } && opened.none { it.state == SendState.SENDING_LAN.name },
-                waiting = opened.count { it.state == SendState.WAITING.name || it.state == SendState.IN_DRIVE.name },
+                waiting = opened.count { it.state == SendState.WAITING.name },
+                inDrive = opened.count { it.state == SendState.IN_DRIVE.name },
                 pixelSpaceWaiting = opened.count { it.state == SendState.WAITING.name && it.reason == Reason.PIXEL_SPACE },
                 networkWaiting = opened.count { it.state == SendState.WAITING.name && it.reason == Reason.NETWORK },
                 scanPending = scanPending,
@@ -148,6 +153,7 @@ data class SenderHomeInput(
                 atPixel = mine.count { it.state == SendState.RECEIVED.name },
                 problems = mine.count { it.state == SendState.FAILED.name || it.state == SendState.VANISHED_UNKNOWN.name },
                 resendPending = mine.count { it.state == SendState.RESEND_PENDING.name },
+                stages = StageCounts.of(mine.map { it.state }),
             )
         }
     }
@@ -163,7 +169,7 @@ object PixelOnline {
 object SenderHomeStatus {
     /**
      * 우선순위(위가 먼저): 짝짓기 안 됨 > 보내는 중 > 픽셀 연결 안 됨 > 픽셀 공간 부족 > 와이파이 기다림 >
-     * 보낼 차례 > 다시 보내기 기다림 > 확인 필요(실패·원인 불명) > 기존 사진 확인 중 > 포토 업로드 기다림 > 모두 올라감.
+     * 보낼 차례 > 드라이브에 올림(픽셀 가져가길 기다림) > 다시 보내기 기다림 > 확인 필요(실패·원인 불명) > 기존 사진 확인 중 > 포토 업로드 기다림 > 모두 올라감.
      * 모두 올라감은 대기·미확인·문제가 하나도 없을 때만.
      */
     fun decide(i: SenderHomeInput): Pair<SenderStatusKind, HomeCard> {
@@ -194,6 +200,10 @@ object SenderHomeStatus {
                 k = SenderStatusKind.QUEUED
                 card = HomeCard("QUEUED", "${fmtCount(i.waiting)}장 보낼 차례", "곧 자동으로 보냅니다.", Tone.BLUE)
             }
+            i.inDrive > 0 -> {
+                k = SenderStatusKind.IN_DRIVE_WAIT
+                card = HomeCard("IN_DRIVE_WAIT", "드라이브에 올림 · 픽셀이 가져가길 기다리는 중", "${fmtCount(i.inDrive)}장 · 픽셀이 드라이브에서 받으면 '픽셀 도착'으로 바뀝니다.", Tone.BLUE)
+            }
             i.resendPending > 0 -> {
                 k = SenderStatusKind.RESEND_WAIT
                 card = HomeCard("RESEND_WAIT", "다시 보내기 기다리는 중", "${fmtCount(i.resendPending)}장 · 픽셀이 확인하면 이어 보냅니다.", Tone.GRAY)
@@ -208,7 +218,7 @@ object SenderHomeStatus {
             }
             i.atPixel > 0 -> {
                 k = SenderStatusKind.AT_PIXEL
-                card = HomeCard("AT_PIXEL", "픽셀에 도착 · 포토 업로드 기다리는 중 ${fmtCount(i.atPixel)}장", "포토가 올리면 '올라감'으로 바뀝니다.", Tone.TEAL)
+                card = HomeCard("AT_PIXEL", "픽셀에 도착 ${fmtCount(i.atPixel)}장 · 포토 확인 전", "업로드 여부는 픽셀 공간 확보 때 확인됩니다.", Tone.TEAL)
             }
             else -> {
                 k = SenderStatusKind.ALL_DONE
@@ -216,6 +226,63 @@ object SenderHomeStatus {
             }
         }
         return k to card
+    }
+}
+
+// ---------------- 보내는 폰: 단계별 숫자 줄 · 전체 진행 막대 · 마지막 시각 ----------------
+
+/**
+ * 단계별 개수(건너뜀·시험 파일 제외는 호출하는 쪽이 한다). 이 폰 대기 = 아직 안 보냄(다시 보내기 요청 포함),
+ * 픽셀로 가는 중 = LAN·드라이브 전송 중 + 드라이브에 올림, 픽셀 도착, 포토 올라감, 문제 = 실패·원인 불명.
+ */
+data class StageCounts(val waiting: Int = 0, val toPixel: Int = 0, val atPixel: Int = 0, val uploaded: Int = 0, val problems: Int = 0) {
+    val total: Int get() = waiting + toPixel + atPixel + uploaded + problems
+
+    /** 전체 진행(올라감/전체). 전체가 0 이면 null. */
+    val progress: Float? get() = if (total <= 0) null else uploaded.toFloat() / total
+
+    /** "이 폰 대기 N · 픽셀로 가는 중 N · …" (0 인 항목은 생략, 모두 0 이면 빈 문자열) */
+    fun line(): String = listOf(
+        "이 폰 대기" to waiting, "픽셀로 가는 중" to toPixel, "픽셀 도착" to atPixel, "포토 올라감" to uploaded, "문제" to problems,
+    ).filter { it.second > 0 }.joinToString(" · ") { "${it.first} ${fmtCount(it.second)}" }
+
+    fun progressText(): String? = progress?.let { "전체 ${fmtCount(uploaded)} / ${fmtCount(total)} 올라감 (${(it * 100).toInt()}%)" }
+
+    companion object {
+        fun of(states: List<String>): StageCounts = StageCounts(
+            waiting = states.count { it == SendState.WAITING.name || it == SendState.RESEND_PENDING.name },
+            toPixel = states.count { it == SendState.SENDING_LAN.name || it == SendState.UPLOADING_DRIVE.name || it == SendState.IN_DRIVE.name },
+            atPixel = states.count { it == SendState.RECEIVED.name },
+            uploaded = states.count { it == SendState.PHOTOS_CONFIRMED.name },
+            problems = states.count { it == SendState.FAILED.name || it == SendState.VANISHED_UNKNOWN.name },
+        )
+    }
+}
+
+object HomeAgo {
+    /** "마지막 보냄 N분 전 · 픽셀 소식 N분 전". 값이 없으면 "없음". [fmtAgo] 는 (시각, 지금) -> "N분 전". */
+    fun line(lastSentAt: Long, lastNewsAt: Long, now: Long, fmtAgo: (Long, Long) -> String): String =
+        "마지막 보냄 ${fmtAgo(lastSentAt, now)} · 픽셀 소식 ${fmtAgo(lastNewsAt, now)}"
+}
+
+/** 사진 탭 "모두 확정" 결과 문구(§21). 명령을 보낸 적이 없거나 하루가 지났으면 null. */
+object ConfirmAllText {
+    const val DAY_MS = 24 * 3_600_000L
+
+    /** @param unknownLeft 이 폰 장부에 아직 남은 원인 불명 수 */
+    fun line(id: String?, sentAt: Long, hasResult: Boolean, ok: Boolean, msg: String, unknownLeft: Int, now: Long): String? {
+        if (id == null) return null
+        if (sentAt > 0 && now - sentAt > DAY_MS) return null
+        if (!hasResult) return "픽셀 처리 기다리는 중(드라이브 경유는 몇 분 걸림)"
+        if (ok) {
+            val n = Regex("([0-9]+)\\s*개").find(msg)?.groupValues?.get(1)?.toIntOrNull()
+            val head = if (n != null) "픽셀이 ${fmtCount(n)}개 확정" else "픽셀이 확정함"
+            return if (unknownLeft > 0) "$head · 반영 중" else "$head · 반영됨"
+        }
+        if (msg == "대상 없음") {
+            return if (unknownLeft > 0) "픽셀에 원인 불명 항목 없음 — 장부를 다시 맞추는 중" else "픽셀에 원인 불명 항목 없음"
+        }
+        return "픽셀이 처리하지 못했습니다: $msg"
     }
 }
 
@@ -275,7 +342,7 @@ object SpaceBar {
     /** 자동 비움 기준(6GB) 아래면 주의 색. */
     fun tone(free: Long): Tone = if (free < AutoCleanPolicy.LOW_FREE_BYTES) Tone.AMBER else Tone.TEAL
 
-    fun hint(): String = "${AutoCleanPolicy.LOW_FREE_BYTES / GB}GB 아래로 내려가면 올라간 사진을 자동으로 비웁니다"
+    fun hint(): String = "${AutoCleanPolicy.LOW_FREE_BYTES / GB}GB 아래로 내려가면 올라간 사진을 자동으로 비웁니다. 도착 1시간 뒤부터는 공간이 넉넉해도 2시간마다 자동 확인합니다"
 }
 
 // ---------------- 받는 픽셀: 준비 상태 체크리스트(기존 마법사 단계 재사용) ----------------

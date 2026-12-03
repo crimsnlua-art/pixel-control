@@ -153,6 +153,12 @@ class FakeDriveApi : DriveApi {
     override suspend fun putStatus(json: String) { statusJson = json }
     override suspend fun getStatus(): String? = statusJson
 
+    var ledgerJson: String? = null
+    var ledgerPuts = 0
+    var ledgerPutHook: (suspend () -> Unit)? = null
+    override suspend fun putLedgerSnapshot(json: String) { ledgerPutHook?.invoke(); ledgerJson = json; ledgerPuts++ }
+    override suspend fun getLedgerSnapshot(): String? = ledgerJson
+
     override suspend fun createCommand(id: String, json: String) {
         commands[id] = json; createdCommands += json
     }

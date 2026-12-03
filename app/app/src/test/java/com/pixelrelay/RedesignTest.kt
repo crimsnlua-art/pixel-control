@@ -124,7 +124,7 @@ class RedesignTest {
     @Test fun `모두 올라감은 미확인 문제 대기가 하나도 없을 때만`() {
         fun i(atPixel: Int = 0, problems: Int = 0, resend: Int = 0) = SenderHomeInput(true, true, 0, false, 0, 0, 0, 0, 0, 0, atPixel = atPixel, problems = problems, resendPending = resend)
         assertEquals(SenderStatusKind.AT_PIXEL, SenderHomeStatus.decide(i(atPixel = 4)).first)
-        assertEquals("픽셀에 도착 · 포토 업로드 기다리는 중 4장", SenderHomeStatus.decide(i(atPixel = 4)).second.title)
+        assertEquals("픽셀에 도착 4장 · 포토 확인 전", SenderHomeStatus.decide(i(atPixel = 4)).second.title)
         assertEquals(SenderStatusKind.NEEDS_CHECK, SenderHomeStatus.decide(i(problems = 2)).first)
         assertEquals("확인 필요 2장", SenderHomeStatus.decide(i(problems = 2)).second.title)
         assertEquals(SenderStatusKind.RESEND_WAIT, SenderHomeStatus.decide(i(resend = 1)).first)
@@ -215,7 +215,7 @@ class RedesignTest {
         assertEquals(1f, SpaceBar.fraction(20, 16), 0f)
         assertEquals(Tone.AMBER, SpaceBar.tone(5 * GB))
         assertEquals(Tone.TEAL, SpaceBar.tone(7 * GB))
-        assertEquals("6GB 아래로 내려가면 올라간 사진을 자동으로 비웁니다", SpaceBar.hint())
+        assertEquals("6GB 아래로 내려가면 올라간 사진을 자동으로 비웁니다. 도착 1시간 뒤부터는 공간이 넉넉해도 2시간마다 자동 확인합니다", SpaceBar.hint())
     }
 
     @Test fun `준비 상태는 기존 받기 마법사 단계를 그대로 쓴다`() {

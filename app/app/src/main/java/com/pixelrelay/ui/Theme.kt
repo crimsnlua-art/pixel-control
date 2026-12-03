@@ -133,10 +133,10 @@ fun WhiteCard(title: String? = null, modifier: Modifier = Modifier, content: @Co
 
 /** 3단계 줄 한 칸. */
 @Composable
-fun StepLine(title: String, detail: String, count: Int, tone: Tone, glyph: String, last: Boolean) {
+fun StepLine(title: String, detail: String, count: Int, tone: Tone, icon: Int, last: Boolean) {
     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         Box(Modifier.size(40.dp).clip(CircleShape).background(Pr.soft(tone)), contentAlignment = Alignment.Center) {
-            Text(glyph, color = Pr.text(tone), fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            androidx.compose.material3.Icon(androidx.compose.ui.res.painterResource(icon), contentDescription = title, tint = Pr.text(tone), modifier = Modifier.size(22.dp))
         }
         Column(Modifier.weight(1f)) {
             Text(title, fontSize = 15.sp, fontWeight = FontWeight.Bold)

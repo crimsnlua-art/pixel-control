@@ -95,6 +95,8 @@ data class PixelStatus(
     val accessibilityOn: Boolean = true,
     /** 마지막 포토 열기 방법(LINK/LAUNCHER/FAILED, 빈 문자열 = 기록 없음) */
     val cleanupOpenVia: String = "",
+    /** 픽셀이 최근에 처리한 명령 결과(최대 20개). 주력 폰이 보낸 명령의 처리 결과를 id 로 찾는 데 쓴다. */
+    val commandResults: List<CmdResultInfo> = emptyList(),
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("freeBytes", freeBytes)
@@ -118,6 +120,7 @@ data class PixelStatus(
         .put("cleanupResultAt", cleanupResultAt)
         .put("accessibilityOn", accessibilityOn)
         .put("cleanupOpenVia", cleanupOpenVia)
+        .put("commandResults", JSONArray().also { a -> commandResults.forEach { a.put(it.toJson()) } })
 
     companion object {
         fun fromJson(o: JSONObject): PixelStatus {
@@ -141,6 +144,41 @@ data class PixelStatus(
                 cleanupResultAt = o.optLong("cleanupResultAt"),
                 accessibilityOn = o.optBoolean("accessibilityOn", true),
                 cleanupOpenVia = o.optString("cleanupOpenVia", ""),
+                commandResults = o.optJSONArray("commandResults")?.let { a ->
+                    (0 until a.length()).mapNotNull { runCatching { CmdResultInfo.fromJson(a.getJSONObject(it)) }.getOrNull() }
+                } ?: emptyList(),
+            )
+        }
+    }
+}
+
+/** 픽셀이 남긴 명령 처리 결과 한 건(status.json·/status 의 commandResults). */
+data class CmdResultInfo(val id: String, val type: String, val ok: Boolean, val msg: String, val at: Long) {
+    fun toJson(): JSONObject = JSONObject().put("id", id).put("type", type).put("ok", ok).put("msg", msg).put("at", at)
+
+    companion object {
+        fun fromJson(o: JSONObject) = CmdResultInfo(o.optString("id"), o.optString("type"), o.optBoolean("ok"), o.optString("msg"), o.optLong("at"))
+    }
+}
+
+/**
+ * 드라이브 경유 장부 전체 스냅숏(ledger.json). status.json 의 최근 500건 변화로 못 메우는 빈틈을 메운다.
+ * [maxSeq] 는 항목을 읽기 전에 잰 값이라 항목은 그 시점 이후일 수 있다(더 새로운 쪽이라 안전).
+ */
+/** 스냅숏 항목: [seq] = 그 sha 의 마지막 변화 seq(픽셀 changes 의 최대 seq). 보내는 폰이 오래된 상태를 걸러내는 데 쓴다. */
+data class SnapItem(val sha: String, val state: String, val seq: Long)
+
+data class LedgerSnapshot(val maxSeq: Long, val at: Long, val items: List<SnapItem>) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("maxSeq", maxSeq).put("at", at)
+        .put("items", JSONArray().also { a -> items.forEach { a.put(JSONArray().put(it.sha).put(it.state).put(it.seq)) } })
+
+    companion object {
+        fun fromJson(o: JSONObject): LedgerSnapshot {
+            val a = o.optJSONArray("items") ?: JSONArray()
+            return LedgerSnapshot(
+                o.optLong("maxSeq"), o.optLong("at"),
+                (0 until a.length()).map { val r = a.getJSONArray(it); SnapItem(r.getString(0), r.getString(1), r.optLong(2, 0L)) },
             )
         }
     }
@@ -203,10 +241,13 @@ data class RemoteCommand(
         /** 픽셀 포토의 "공간 확보"를 실행(접근성 서비스가 버튼을 누름). 파괴적 명령 목록에는 없지만 commandId 는 1회만 처리한다. */
         const val FREE_UP_SPACE = "freeUpSpace"
 
+        /** 장부 전체 스냅숏을 드라이브에 올려 달라는 요청. 파괴적이지 않다(commandId 는 붙는다). */
+        const val SYNC_LEDGER = "syncLedger"
+
         val DESTRUCTIVE = setOf(CONFIRM_VANISHED, RESEND_VANISHED, CONFIRM_ALL_VANISHED)
 
         /** commandId 를 반드시 요구하고 한 번만 처리하는 명령 */
-        val ONCE_ONLY = DESTRUCTIVE + FREE_UP_SPACE
+        val ONCE_ONLY = DESTRUCTIVE + FREE_UP_SPACE + SYNC_LEDGER
 
         fun fromJson(o: JSONObject) = RemoteCommand(
             type = o.getString("type"),

@@ -23,6 +23,11 @@ class SenderLedger(private val db: AppDb, private val clock: Clock) {
 
     suspend fun get(sha: String): SendEntry? = dao.get(sha)
 
+    suspend fun all(): List<SendEntry> = dao.all()
+
+    /** 여러 장부·키-값 갱신을 한 DB 트랜잭션으로 묶는다(안에서 예외가 나면 전부 되돌려진다). */
+    suspend fun <T> inTransaction(block: suspend () -> T): T = db.withTransaction { block() }
+
     /** 새 파일 등록. 이미 장부에 있는 sha 면 false (한 번 오른 sha 는 다시 등록되지 않는다). */
     suspend fun register(e: SendEntry): Boolean = dao.insertIgnore(e) != -1L
 

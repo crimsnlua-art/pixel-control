@@ -101,7 +101,7 @@ class LanServer(
         val body = String(bodyBytes ?: ByteArray(0), Charsets.UTF_8)
 
         if (method == "GET" && uri == "/status") {
-            return json(OK, runBlocking { status() }.toJson())
+            return json(OK, runBlocking { status() }.toJson().put("commandResults", runBlocking { commands.results() }))
         }
         if (method == "GET" && uri == "/ledger") {
             val since = session.parameters["since"]?.firstOrNull()?.toLongOrNull() ?: 0L

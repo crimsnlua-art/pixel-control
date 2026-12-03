@@ -177,9 +177,22 @@ object AutoCleanPolicy {
     const val LOW_FREE_BYTES = 6 * GB
     const val MIN_GAP_MS = 30 * 60_000L
 
-    /** 남은 공간 6GB 미만 + PUBLISHED(포토 확인 대기) 있음 + 마지막 자동 실행 후 30분 경과. lastAutoAt 0 = 한 번도 안 함. */
-    fun shouldRun(freeBytes: Long, published: Int, lastAutoAt: Long, now: Long): Boolean =
-        published > 0 && freeBytes < LOW_FREE_BYTES && (lastAutoAt <= 0L || now - lastAutoAt >= MIN_GAP_MS)
+    /** 도착(PUBLISHED) 뒤 이 시간이 지난 항목이 있으면 남은 공간과 상관없이 정기 확인 대상 */
+    const val STALE_MS = 60 * 60_000L
+    const val STALE_GAP_MS = 2 * 3_600_000L
+
+    /**
+     * PUBLISHED(포토 확인 대기)가 있고, (a) 남은 공간 6GB 미만이면 마지막 자동 실행 후 30분, 또는
+     * (b) 도착 1시간 넘은 항목이 있으면(가장 오래된 PUBLISHED 시각 [oldestPublishedAt], 0 = 모름) 공간과 무관하게 2시간 경과 시 실행.
+     * 포토 확인은 공간 확보로 파일이 사라질 때만 되므로, 공간이 넉넉해도 정기적으로 확인해야 숫자가 줄어든다.
+     * lastAutoAt 0 = 한 번도 안 함.
+     */
+    fun shouldRun(freeBytes: Long, published: Int, lastAutoAt: Long, now: Long, oldestPublishedAt: Long = 0L): Boolean {
+        if (published <= 0) return false
+        val since = if (lastAutoAt <= 0L) Long.MAX_VALUE else now - lastAutoAt
+        if (freeBytes < LOW_FREE_BYTES && since >= MIN_GAP_MS) return true
+        return oldestPublishedAt > 0L && now - oldestPublishedAt >= STALE_MS && since >= STALE_GAP_MS
+    }
 }
 
 /** 접근성 서비스가 켜져 있는지 설정 문자열로 판정(순수 함수). */

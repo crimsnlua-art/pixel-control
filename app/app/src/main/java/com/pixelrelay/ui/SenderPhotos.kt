@@ -49,6 +49,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.pixelrelay.Graph
+import com.pixelrelay.core.ConfirmAllText
 import com.pixelrelay.core.PhotoBadge
 import com.pixelrelay.core.PhotoBadges
 import com.pixelrelay.core.PhotoFilter
@@ -104,6 +105,7 @@ fun SenderPhotos() {
     var confirmSha by remember { mutableStateOf<String?>(null) }
     var confirmAll by remember { mutableStateOf(false) }
     var allMsg by remember { mutableStateOf("") }
+    val confirmState by poll(3000) { Graph.confirmAllTracker.state() }
 
     val all = entries.orEmpty()
     val counts = remember(all) { PhotoFilter.counts(all.map { it.state }) }
@@ -116,7 +118,10 @@ fun SenderPhotos() {
             if (sel == PhotoFilter.PROBLEM && unknownCount > 0) {
                 OutlinedButton(onClick = { confirmAll = true }, modifier = Modifier.padding(bottom = 6.dp)) { Text("원인 불명 ${unknownCount}개 모두 확정") }
             }
-            if (allMsg.isNotEmpty()) Text(allMsg, fontSize = 12.sp)
+            val unknownLeft = unknownCount
+            val resultLine = confirmState?.let { ConfirmAllText.line(it.id, it.sentAt, it.hasResult, it.ok, it.msg, unknownLeft, System.currentTimeMillis()) }
+            if (resultLine != null) Text(resultLine, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            else if (allMsg.isNotEmpty()) Text(allMsg, fontSize = 12.sp)
         },
     ) {
         LazyVerticalGrid(
@@ -182,7 +187,10 @@ fun SenderPhotos() {
                     scope.launch {
                         allMsg = try {
                             // 이 폰 장부는 직접 바꾸지 않는다: 픽셀이 실제로 확정한 항목만 픽셀 장부 동기화(LAN·드라이브)로 반영된다.
-                            val route = Graph.senderCommands.send(RemoteCommand(RemoteCommand.CONFIRM_ALL_VANISHED))
+                            val id = java.util.UUID.randomUUID().toString()
+                            Graph.confirmAllTracker.started(id)   // 같은 id 의 처리 결과를 픽셀 상태에서 찾아 보여 준다
+                            val route = try { Graph.senderCommands.send(RemoteCommand(RemoteCommand.CONFIRM_ALL_VANISHED, id = id)) }
+                            catch (e: Exception) { Graph.confirmAllTracker.clear(); throw e }
                             SenderScheduler.runNow(Graph.app, false)   // 픽셀 장부 변화를 바로 받아 온다
                             "픽셀에 모두 확정 요청을 보냈습니다($route). 픽셀이 확정한 항목만 동기화되어 반영됩니다."
                         } catch (e: Exception) { "픽셀에 명령을 보내지 못했습니다: ${FailureText.korean(e, LocalNetworkPermission.granted(ctx))}" }

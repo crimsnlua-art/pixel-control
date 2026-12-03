@@ -57,10 +57,16 @@ class ReceiverRuntime(private val ctx: Context) {
     val confirmer = PhotosConfirmer(g.recvLedger, g.sink, g.clock, cleaner)
     val core = ReceiverCore(g.recvLedger, g.sink, g.clock, stopped = { chargePolicy.receiveStopped })
     val cleanup = CleanupFlow(g.recvLedger, confirmer, g.clock, AndroidCleanupDevice(ctx), scope)
-    val commands = CommandHandler(g.recvLedger, configStore, confirmer, g.clock, { wake.trySend(Unit) }) {
-        cleanup.startAsync(CleanupTrigger.REMOTE)
-        CommandResult(true, "공간 확보 시작")
-    }
+    private val snapshotWriter = LedgerSnapshotWriter(g.recvLedger, g.drive, g.clock)
+    val commands = CommandHandler(
+        g.recvLedger, configStore, confirmer, g.clock, { wake.trySend(Unit) },
+        freeUp = {
+            cleanup.startAsync(CleanupTrigger.REMOTE)
+            CommandResult(true, "공간 확보 시작")
+        },
+        // 드라이브 업로드는 뒤에서 한다(LAN 응답·명령 확인 루프를 붙잡지 않는다). 실패하면 보내는 폰이 나중에 다시 요청한다.
+        snapshot = { scope.launch { try { snapshotWriter.publishCoalesced() } catch (e: Exception) { if (e is DriveAuthException) driveAuthProblem = true } } },
+    )
     private val driveRx = DriveReceiver(g.drive, core, g.recvLedger, cleaner, { configStore.get() }, g.clock)
 
     val statusBuilder = StatusBuilder(
@@ -210,7 +216,7 @@ class ReceiverRuntime(private val ctx: Context) {
         while (scope.isActive) {
             try {
                 val now = g.clock.nowMs()
-                val sig = "${g.recvLedger.maxSeq()}|${g.recvLedger.getLong(com.pixelrelay.core.TrialSignals.KEY_PHOTOS_DONE)}|${g.recvLedger.getLong(PhotosConfirmer.KEY_BUTTON_AT)}|${(lastCharge?.active ?: emptySet()).sorted()}|$driveAuthProblem|${g.recvLedger.getLong(CleanupKeys.RESULT_AT)}|${AndroidCleanupDevice.isAccessibilityOn(ctx)}"
+                val sig = "${g.recvLedger.maxSeq()}|${commands.results().toString().hashCode()}|${g.recvLedger.getLong(com.pixelrelay.core.TrialSignals.KEY_PHOTOS_DONE)}|${g.recvLedger.getLong(PhotosConfirmer.KEY_BUTTON_AT)}|${(lastCharge?.active ?: emptySet()).sorted()}|$driveAuthProblem|${g.recvLedger.getLong(CleanupKeys.RESULT_AT)}|${AndroidCleanupDevice.isAccessibilityOn(ctx)}"
                 val due = now - last >= 5 * 60_000L * slow()
                 val changed = sig != lastSig && now - last >= 60_000L
                 if (due || changed) {
@@ -224,13 +230,13 @@ class ReceiverRuntime(private val ctx: Context) {
         }
     }
 
-    // ---- 자동 공간 확보: 남은 공간 6GB 미만 + 포토 확인 대기 있음 -> 30분에 1번까지 ----
+    // ---- 자동 공간 확보: 남은 공간 6GB 미만 + 포토 확인 대기 있음 (공간 부족) 30분 / 도착 1시간 뒤부터 2시간마다 ----
     private suspend fun autoCleanLoop() {
         while (scope.isActive) {
             try {
                 val now = g.clock.nowMs()
                 val last = g.recvLedger.getLong(CleanupKeys.AUTO_LAST_AT) ?: 0L
-                if (AutoCleanPolicy.shouldRun(g.sink.freeBytes(), g.recvLedger.counts().published, last, now)) {
+                if (AutoCleanPolicy.shouldRun(g.sink.freeBytes(), g.recvLedger.counts().published, last, now, g.recvLedger.oldestPublished() ?: 0L)) {
                     g.recvLedger.putLong(CleanupKeys.AUTO_LAST_AT, now)
                     cleanup.startAsync(CleanupTrigger.AUTO)
                 }

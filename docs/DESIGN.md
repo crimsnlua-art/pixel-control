@@ -245,3 +245,22 @@ v0.2 → v0.3: 설계 검토(`DESIGN_REVIEW.md`) 반드시 1~10 반영, 좋은 �
 - **문구**: 모두 한글·짧은 말, 버튼은 동사형. 마법사의 짝짓기 단계 설명과 로컬 네트워크 권한 안내 문구를 새 화면 이름에 맞게 고침.
 - **미리보기**: Compose `@Preview` — 역할 고르기, 보내는 폰 홈·사진, 픽셀 홈·새 폰 연결.
 - **버전**: versionCode 4, versionName 0.3.0.
+
+## 21. 0.3.1: 모두 확정 반영 · 진행 표시 · 아이콘 (2026-12-03)
+실기기(2번 폰, 드라이브 경유) 보고: "모두 확정해도 안 사라짐", "진행 상태·전송 진행 알 수 없음". 원인은 드라이브 경유 지연 + 결과 표시 없음 + 최근 500건 변화 창을 넘는 빈틈(빈틈은 LAN 에서만 메워졌음).
+- **드라이브 전체 동기화**: 픽셀이 장부 전체 스냅숏(`ledger.json`: `maxSeq`·`at`·`items[[sha,state]]`, `LedgerSnapshot`)을 status.json 과 같은 폴더·같은 방식으로 쓴다(`DriveApi.putLedgerSnapshot/getLedgerSnapshot`). 쓰는 때: 새 명령 `syncLedger`(파괴적 아님·commandId 붙음) 처리 때, `confirmAllVanished` 처리 직후(대상 없음 포함). 업로드는 뒤에서 하고 명령은 바로 답한다. `maxSeq` 는 항목을 읽기 전에 잰다.
+- **보내는 폰**(`SenderEngine.syncDriveStatusIfDue(lanOk)`): LAN 이 안 될 때 needsFull·요청 대기 중·변화 목록이 내 seq 를 못 이으면 스냅숏을 읽어 `LedgerSync.applyDriveDoc` 로 반영한다(항목별 `applyState` = 변화 반영과 같은 허용 전이만, 스냅숏은 시각이 없으므로 RESEND_PENDING 을 원인 불명으로 되돌리지 않음) → lastSeq 를 스냅숏 maxSeq 까지 올리고 최근 변화를 이어 붙인 뒤 lastSeq ≥ 원격 seq 일 때만 needsFull 을 끈다(스냅숏이 오래돼 못 메우면 켜진 채). 여전히 needsFull 이거나 원인 불명이 남았는데 6시간 넘게 확인 못 했으면 `syncLedger` 요청(최소 30분 간격). 장부를 픽셀 근거 없이 직접 바꾸지 않는다.
+- **모두 확정 결과**: `ConfirmAllTracker`(meta)가 명령 id 를 기억하고 status.json·LAN /status 의 `commandResults`(이제 `PixelStatus.commandResults`)에서 같은 id 를 찾는다. 사진 탭에 "픽셀이 N개 확정 · 반영 중/반영됨", "픽셀에 원인 불명 항목 없음 — 장부를 다시 맞추는 중", 실패 문구, 결과 전에는 "픽셀 처리 기다리는 중(드라이브 경유는 몇 분 걸림)"(`ConfirmAllText`). 결과 대기 중에는 드라이브 상태 확인 간격 1분. "대상 없음"이면 전체 동기화 요청을 바로 보낸다.
+- **홈**: IN_DRIVE 를 "보낼 차례"에서 분리(`IN_DRIVE_WAIT` 카드, 보낼 차례 바로 아래). 카드 아래에 전체 진행 막대(올라감/전체, 건너뜀·시험 sha 'm' 제외) · "이 폰 대기 · 픽셀로 가는 중 · 픽셀 도착 · 포토 올라감 · 문제" 숫자 줄(`StageCounts`) · "마지막 보냄 N분 전 · 픽셀 소식 N분 전"(meta `lastSentOkAt` = 엔진이 한 파일 이상 보낸 시각).
+- **픽셀 도착 카드**: "픽셀에 도착 N장 · 포토 확인 전" / "업로드 여부는 픽셀 공간 확보 때 확인됩니다." + "지금 확인" 버튼(= `freeUpSpace` 원격 명령). 앱은 포토 업로드를 직접 알 수 없다.
+- **아이콘**: 깨지던 기호 글자(▯▮☁, ●○)를 단색 벡터(`res/drawable/ic_*.xml`, 새 의존성 없음)로 교체: 아래 탭(홈·사진·설정·연결된 폰)과 홈 3단계 줄.
+- **버전**: versionCode 5, versionName 0.3.1.
+
+### 21-1. 교차검증 반영 · 자동 공간 확보 주기 (2026-12-03)
+- **스냅숏 항목별 seq**: 스냅숏 항목 = `[sha, state, seq]`(seq = 그 sha 의 마지막 변화 seq). 보내는 폰은 sha 마다 마지막으로 반영한 원격 seq(meta `rseq:<sha>`)를 두고, 변화·스냅숏 항목의 seq 가 그 이하이면 건너뛴다(오래된 상태가 재전송 회차를 되돌리지 못함).
+- **재전송 중 반영**: RESEND_PENDING 인 항목에 더 새로운 PUBLISHED 가 오면 `resendConfirmed` 를 먼저 적용한 뒤 도착 처리, PHOTOS_CONFIRMED/CLEANED 는 허용 전이로 확정. 이 폰 항목이 스냅숏 상태에 못 닿으면(예: 픽셀이 아직 요청을 못 봄) 체크포인트를 완료로 보지 않는다: lastSeq 유지, needsFull 유지, 스냅숏 마커 저장 안 함.
+- **한 트랜잭션**: 스냅숏 항목 반영 · lastSeq 체크포인트 · needsFull · 스냅숏 마커(`syncSnapSeenAt`·`syncSnapAppliedAt`)는 `LedgerSync.applyDriveDoc` 안 한 DB 트랜잭션이다(중간 실패 시 전부 되돌림).
+- **syncLedger 명령**: commandId 필수·7일 보관·1회 처리(공간 확보 명령과 같은 방식, `RemoteCommand.ONCE_ONLY`). 스냅숏 올리기는 동시에 하나만, 진행 중 요청은 합쳐 한 번만 더(`LedgerSnapshotWriter.publishCoalesced`).
+- **후속 실행**: 모두 확정 결과나 요청한 스냅숏을 기다리는 동안 `EngineReport.followUpSoon` 이 켜져 WorkManager 1회성 작업(`pr-followup`, 60초 뒤)을 예약한다. 결과 도착·스냅숏 도착·1시간 경과에서 멈춘다.
+- **자동 공간 확보 주기**(`AutoCleanPolicy.shouldRun`): 포토 확인 대기(PUBLISHED)가 있고 (a) 남은 공간 6GB 미만이면 30분 간격, 또는 (b) 도착 1시간 넘은 항목이 하나라도 있으면(가장 오래된 PUBLISHED 시각은 픽셀 장부 `oldestPublished`) 남은 공간과 무관하게 2시간 간격. 포토 확인은 공간 확보로 파일이 사라질 때만 되므로 공간이 넉넉하면 "포토 확인 대기" 숫자가 줄지 않던 문제를 막는다. 픽셀 홈 안내: "도착 1시간 뒤부터는 공간이 넉넉해도 2시간마다 자동 확인합니다".
+- **재검토 반영**: ① 허용되지 않는 전이는 `Transitions.allowed` 로 먼저 거르고 tryTransition 을 부르지 않는다(안쪽 트랜잭션 실패가 `applyDriveDoc` 전체를 롤백하던 문제). ② 0.3.0 에서 넘어온 장부(rseq 없음)는 처음 실행 때 고정 저장한 업그레이드 시점 체크포인트(meta `syncUpgradeFloor`)를 하한으로 써서, 그 이하 seq 의 오래된 스냅숏·변화 항목을 건너뛴다. ③ 스냅숏 대기: 최초 대기 시작(`syncWaitSince`, 후속 작업 1시간 만료 기준)과 마지막 요청(`syncReqAt`, 30분 간격 기준)을 분리. 스냅숏 반영 성공 시 대기 시작을 지우고, 따라잡았으면(needsFull 꺼짐) 마지막 요청도 지운다.

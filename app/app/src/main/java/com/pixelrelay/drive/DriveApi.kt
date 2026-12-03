@@ -34,6 +34,8 @@ object DriveNames {
     const val KIND_STATUS = "status"
     const val KIND_COMMAND = "command"
     const val STATUS_NAME = "status.json"
+    const val KIND_LEDGER = "ledger"
+    const val LEDGER_NAME = "ledger.json"
 
     fun queueName(sha: String, name: String): String {
         val ext = name.substringAfterLast('.', "").lowercase().filter { it.isLetterOrDigit() }.take(8)
@@ -69,6 +71,10 @@ interface DriveApi {
 
     suspend fun putStatus(json: String)
     suspend fun getStatus(): String?
+
+    /** 픽셀 장부 전체 스냅숏(상태 파일과 같은 폴더·같은 방식). */
+    suspend fun putLedgerSnapshot(json: String)
+    suspend fun getLedgerSnapshot(): String?
 
     suspend fun createCommand(id: String, json: String)
     suspend fun listCommands(): List<DriveFile>

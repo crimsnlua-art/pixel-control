@@ -131,6 +131,7 @@ object Graph {
     val lanConnector by lazy { NsdLanConnector(app, settings, clock) }
     val remoteStatus by lazy { RemoteStatusStore(meta, clock) }
     val ledgerSync by lazy { LedgerSync(senderLedger, meta) }
+    val confirmAllTracker by lazy { com.pixelrelay.sender.ConfirmAllTracker(meta, clock) }
     val senderCommands by lazy { SenderCommands(lanConnector, drive, net) { driveUsed() } }
 
     val scanner by lazy { MediaScanner(mediaSource, senderLedger, clock) { settings.senderBlocking() } }

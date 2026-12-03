@@ -90,10 +90,11 @@ fun ReceiverApp() {
         return
     }
     val titles = listOf("홈", "연결된 폰", "설정")
+    val tabIcons = listOf(com.pixelrelay.R.drawable.ic_home, com.pixelrelay.R.drawable.ic_link, com.pixelrelay.R.drawable.ic_settings)
     Scaffold(bottomBar = {
         NavigationBar(containerColor = Color.White) {
             titles.forEachIndexed { i, t ->
-                NavigationBarItem(selected = tab == i, onClick = { tab = i }, icon = { Text(if (tab == i) "●" else "○") }, label = { Text(t, maxLines = 1) })
+                NavigationBarItem(selected = tab == i, onClick = { tab = i }, icon = { androidx.compose.material3.Icon(androidx.compose.ui.res.painterResource(tabIcons[i]), contentDescription = t) }, label = { Text(t, maxLines = 1) })
             }
         }
     }) { pad ->

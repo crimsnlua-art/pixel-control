@@ -6,6 +6,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.background
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -103,10 +106,11 @@ fun SenderApp() {
         return
     }
     val titles = listOf("홈", "사진", "설정")
+    val tabIcons = listOf(com.pixelrelay.R.drawable.ic_home, com.pixelrelay.R.drawable.ic_photos, com.pixelrelay.R.drawable.ic_settings)
     Scaffold(bottomBar = {
         NavigationBar(containerColor = androidx.compose.ui.graphics.Color.White) {
             titles.forEachIndexed { i, t ->
-                NavigationBarItem(selected = tab == i, onClick = { tab = i }, icon = { Text(if (tab == i) "●" else "○") }, label = { Text(t) })
+                NavigationBarItem(selected = tab == i, onClick = { tab = i }, icon = { androidx.compose.material3.Icon(androidx.compose.ui.res.painterResource(tabIcons[i]), contentDescription = t) }, label = { Text(t) })
             }
         }
     }) { pad ->
@@ -130,9 +134,14 @@ data class SenderHomeUi(
     val hint: String?,
     val freeUpLine: String?,
     val showConnect: Boolean,
+    /** 단계별 숫자 줄("이 폰 대기 N · …", 모두 0 이면 빈 문자열) · 전체 진행 막대 · 마지막 보냄/픽셀 소식 */
+    val stageLine: String = "",
+    val progress: Float? = null,
+    val progressText: String? = null,
+    val agoLine: String? = null,
 )
 
-private fun stageGlyph(s: PhotoStage) = when (s) { PhotoStage.PHONE -> "▯"; PhotoStage.PIXEL -> "▮"; else -> "☁" }
+private fun stageIcon(s: PhotoStage): Int = when (s) { PhotoStage.PHONE -> com.pixelrelay.R.drawable.ic_phone; PhotoStage.PIXEL -> com.pixelrelay.R.drawable.ic_pixel; else -> com.pixelrelay.R.drawable.ic_cloud }
 
 @Composable
 private fun SenderHome(onOpenConnect: () -> Unit) {
@@ -146,6 +155,7 @@ private fun SenderHome(onOpenConnect: () -> Unit) {
     val driveUsed by poll(3000) { Graph.driveUsed() }
     val scanPending by poll(3000) { (Graph.meta.getLong(com.pixelrelay.sender.SenderEngine.KEY_SCAN_PENDING) ?: 0L).toInt() }
     val sset by poll(3000) { Graph.settings.sender() }
+    val lastSent by poll(3000) { Graph.meta.getLong(com.pixelrelay.sender.SenderEngine.KEY_LAST_SENT_AT) ?: 0L }
     var msg by remember { mutableStateOf("") }
     var confirmVideo by remember { mutableStateOf(false) }
     var showWarns by remember { mutableStateOf(false) }
@@ -170,7 +180,8 @@ private fun SenderHome(onOpenConnect: () -> Unit) {
     }
     val latest = listOfNotNull(lan, drv).maxByOrNull { it.at }
     val online = PixelOnline.isOnline(latest?.at, System.currentTimeMillis())
-    val (kind, card) = SenderHomeStatus.decide(SenderHomeInput.from(list, isPaired, online, scanPending ?: 0))
+    val homeInput = SenderHomeInput.from(list, isPaired, online, scanPending ?: 0)
+    val (kind, card) = SenderHomeStatus.decide(homeInput)
 
     // 경고는 있을 때만(한 줄 배너, 누르면 전부)
     val warns = ArrayList<String>()
@@ -195,6 +206,10 @@ private fun SenderHome(onOpenConnect: () -> Unit) {
         hint = hint,
         freeUpLine = freeUpLine,
         showConnect = !isPaired || !online,
+        stageLine = homeInput.stages.line(),
+        progress = homeInput.stages.progress,
+        progressText = homeInput.stages.progressText(),
+        agoLine = com.pixelrelay.core.HomeAgo.line(lastSent ?: 0L, latest?.at ?: 0L, System.currentTimeMillis()) { t, n -> fmtAgo(t, n) },
     )
     SenderHomeContent(
         ui = ui, msg = msg,
@@ -241,9 +256,23 @@ fun SenderHomeContent(
         Text("픽셀중계", fontSize = 26.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, modifier = Modifier.padding(top = 8.dp))
         if (ui.warns.isNotEmpty()) WarnBanner(ui.warns.first(), ui.warns.size - 1, onWarns)
         BigStatusCard(ui.card, glyphFor(ui.kind))
+        // 앱은 포토 업로드를 직접 모른다: 픽셀 공간 확보 때 확인되므로 바로 확인해 볼 수 있게 한다
+        if (ui.kind == "AT_PIXEL") TextButton(onClick = onFreeUp) { Text("지금 확인", color = Pr.Blue) }
         if (ui.showConnect) TextButton(onClick = onConnect) { Text("픽셀 연결하기 ›", color = Pr.Blue) }
+        if (ui.stageLine.isNotEmpty() || ui.progress != null || ui.agoLine != null) {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                ui.progress?.let { p ->
+                    androidx.compose.foundation.layout.Box(Modifier.fillMaxWidth().height(8.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(4.dp)).background(androidx.compose.ui.graphics.Color(0xFFE4E2DA))) {
+                        androidx.compose.foundation.layout.Box(Modifier.fillMaxWidth(p.coerceIn(0f, 1f)).height(8.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(4.dp)).background(Pr.Blue))
+                    }
+                }
+                ui.progressText?.let { Text(it, fontSize = 12.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold) }
+                if (ui.stageLine.isNotEmpty()) Text(ui.stageLine, fontSize = 12.sp, color = androidx.compose.ui.graphics.Color(0xFF5F5E5A))
+                ui.agoLine?.let { Text(it, fontSize = 12.sp, color = androidx.compose.ui.graphics.Color(0xFF5F5E5A)) }
+            }
+        }
         WhiteCard {
-            ui.steps.forEachIndexed { i, s -> StepLine(s.title, s.detail, s.count, s.tone, stageGlyph(s.stage), i == ui.steps.lastIndex) }
+            ui.steps.forEachIndexed { i, s -> StepLine(s.title, s.detail, s.count, s.tone, stageIcon(s.stage), i == ui.steps.lastIndex) }
         }
         BigButton("지금 보내기", onClick = onSend)
         Text(ui.hint ?: "새로 찍은 사진은 와이파이에서 자동으로 보냅니다.", fontSize = 12.sp, color = androidx.compose.ui.graphics.Color(0xFF5F5E5A),

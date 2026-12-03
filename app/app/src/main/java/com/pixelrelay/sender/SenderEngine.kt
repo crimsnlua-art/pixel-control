@@ -3,6 +3,7 @@ package com.pixelrelay.sender
 import com.pixelrelay.core.Clock
 import com.pixelrelay.core.DriveUse
 import com.pixelrelay.core.LedgerItem
+import com.pixelrelay.core.LedgerSnapshot
 import com.pixelrelay.core.MetaStore
 import com.pixelrelay.core.NetworkState
 import com.pixelrelay.core.PixelStatus
@@ -42,6 +43,8 @@ data class EngineReport(
     val moreWork: Boolean,
     /** 안정 조건 때문에 곧(약 70초 뒤) 다시 봐야 하는가 */
     val recheckSoon: Boolean,
+    /** 모두 확정 결과나 요청한 스냅숏을 기다리는 중이라 곧(약 1분 뒤) 한 번 더 봐야 하는가(1시간이 지나면 멈춘다) */
+    val followUpSoon: Boolean = false,
 )
 
 /**
@@ -85,7 +88,27 @@ class SenderEngine(
         const val PIXEL_SPACE_RETRY_MS = 10 * 60_000L
         const val DRIVE_STATUS_EVERY_MS = 5 * 60_000L
         const val RESEND_RETRY_MS = 5 * 60_000L
+
+        /** 마지막으로 파일을 하나 이상 보낸 시각(홈 "마지막 보냄") */
+        const val KEY_LAST_SENT_AT = "lastSentOkAt"
+        /** 전체 동기화 요청(§21) 기록: 마지막 요청 시각, 요청 때 보던 스냅숏 시각, 마지막으로 반영한 스냅숏 시각(픽셀 시계), 반영한 때(이 폰 시계) */
+        const val KEY_SYNC_REQ_AT = "syncReqAt"
+        /** 스냅숏을 기다리기 시작한 최초 시각(재요청해도 안 바뀐다 — 후속 작업 1시간 만료 기준) */
+        const val KEY_SYNC_WAIT_SINCE = "syncWaitSince"
+        const val KEY_SYNC_REQ_SEEN = "syncReqSeenSnap"
+        const val KEY_SNAP_SEEN = LedgerSync.KEY_SNAP_SEEN
+        const val KEY_SNAP_APPLIED_AT = LedgerSync.KEY_SNAP_APPLIED_AT
+        /** 전체 동기화 요청 최소 간격 */
+        const val SYNC_REQ_MIN_MS = 30 * 60_000L
+        /** 원인 불명 항목이 남아 있을 때만 하는 재확인 주기 */
+        const val UNKNOWN_RESYNC_MS = 6 * 3_600_000L
+        /** 모두 확정 결과를 기다리는 동안 상태 확인 간격 */
+        const val CONFIRM_POLL_MS = 60_000L
+        /** 결과·스냅숏을 기다리며 후속 실행을 예약하는 최대 시간 */
+        const val FOLLOWUP_MAX_MS = 60 * 60_000L
     }
+
+    private val confirmAll = ConfirmAllTracker(meta, clock)
 
     suspend fun runOnce(forceNow: Boolean = false): EngineReport =
         RUN_MUTEX.withLock { runLocked(forceNow) }
@@ -118,6 +141,7 @@ class SenderEngine(
             try {
                 val st = api.status()
                 statusStore.save(st, "lan")
+                observeCommandResults(st)
                 handleWarnings(st, driveOn)
                 sync.syncViaLan(api)
             } catch (e: Exception) {
@@ -131,7 +155,7 @@ class SenderEngine(
         val lanWasOk = lanOk
 
         // 드라이브 쪽 상태 보고(5분에 한 번 이하)
-        if (net.connected && driveOn) syncDriveStatusIfDue()
+        if (net.connected && driveOn) syncDriveStatusIfDue(lanOk = lanWasOk)
 
         // 전송
         val settingsNow = settings()
@@ -213,6 +237,7 @@ class SenderEngine(
                 ledger.recordFailure(e.sha, "예외: ${FailureText.korean(ex)}")
             }
         }
+        if (sent > 0) meta.putLong(KEY_LAST_SENT_AT, clock.nowMs())
         // 한가한 실행(보낸 것도 남은 일도 없음)이면 미뤄 둔 큰 파일을 끝까지 해시한다. 등록되면 바로 다음 워커가 보낸다.
         if (scan.deferredLarge > 0 && !more) {
             if (sent == 0) {
@@ -223,7 +248,8 @@ class SenderEngine(
             }
         }
         try { trialStep?.invoke() } catch (ex: kotlinx.coroutines.CancellationException) { throw ex } catch (ex: Exception) { /* 시험은 전송을 막지 않는다 */ }
-        return EngineReport(scan, sent, lanWasOk, more, scan.recheckSoon)
+        val followUp = try { waitingForPixelReply(clock.nowMs()) } catch (ex: kotlinx.coroutines.CancellationException) { throw ex } catch (ex: Exception) { false }
+        return EngineReport(scan, sent, lanWasOk, more, scan.recheckSoon, followUp)
     }
 
     private suspend fun handleLan(e: SendEntry, r: SendResult): Boolean {
@@ -324,11 +350,55 @@ class SenderEngine(
         }
     }
 
-    /** 드라이브 status.json 을 읽어 상태 + 변화 목록을 반영한다. */
-    suspend fun syncDriveStatusIfDue(force: Boolean = false) {
+    /** 요청한 스냅숏이 아직 안 왔는가(요청 뒤 [maxAgeMs] 안, 반영한 스냅숏이 요청 때와 같을 때) */
+    private suspend fun snapshotOutstanding(now: Long, maxAgeMs: Long): Boolean {
+        val since = meta.getLong(KEY_SYNC_WAIT_SINCE) ?: 0L
+        val seen = meta.getLong(KEY_SNAP_SEEN) ?: 0L
+        return since > 0 && seen == (meta.getLong(KEY_SYNC_REQ_SEEN) ?: 0L) && now - since < maxAgeMs
+    }
+
+    /** 모두 확정 결과 또는 요청한 스냅숏을 기다리는 중인가. 완료·실패(결과 도착)·만료(1시간)에서 false 가 된다. */
+    suspend fun waitingForPixelReply(now: Long): Boolean =
+        confirmAll.waiting(now, FOLLOWUP_MAX_MS) || snapshotOutstanding(now, FOLLOWUP_MAX_MS)
+
+    /** 전체 동기화 요청을 보낸다. 성공하면 요청 시각을 기록한다. */
+    private suspend fun requestFullSync(): Boolean {
+        val c = commands ?: return false
+        return try {
+            c.send(RemoteCommand(RemoteCommand.SYNC_LEDGER))
+            val now = clock.nowMs()
+            val seen = meta.getLong(KEY_SNAP_SEEN) ?: 0L
+            // 같은 스냅숏을 계속 기다리는 중이면 최초 대기 시작 시각을 유지하고, 마지막 요청 시각만 갱신한다
+            val waiting = (meta.getLong(KEY_SYNC_WAIT_SINCE) ?: 0L) > 0 && seen == (meta.getLong(KEY_SYNC_REQ_SEEN) ?: 0L)
+            if (!waiting) meta.putLong(KEY_SYNC_WAIT_SINCE, now)
+            meta.putLong(KEY_SYNC_REQ_AT, now)
+            meta.putLong(KEY_SYNC_REQ_SEEN, seen)
+            true
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /** 모두 확정 결과를 찾는다. 픽셀이 "대상 없음"이라 답하면 전체 동기화를 바로 요청한다(§21). */
+    private suspend fun observeCommandResults(st: PixelStatus) {
+        val r = confirmAll.observe(st.commandResults) ?: return
+        if (!r.ok && r.msg == ConfirmAllTracker.NO_TARGET && !confirmAll.syncAsked()) {
+            if (requestFullSync()) confirmAll.markSyncAsked()
+        }
+    }
+
+    /**
+     * 드라이브 status.json 을 읽어 상태 + 변화 목록을 반영한다.
+     * 최근 500건 변화로 빈틈을 못 메우는데 LAN 도 안 되면 픽셀이 올려 둔 장부 전체 스냅숏(ledger.json)으로 메우고,
+     * 필요하면 픽셀에 전체 동기화를 요청한다(§21).
+     */
+    suspend fun syncDriveStatusIfDue(force: Boolean = false, lanOk: Boolean = false) {
         val now = clock.nowMs()
         val last = meta.getLong(KEY_DRIVE_STATUS_AT) ?: 0L
-        if (!force && now - last < DRIVE_STATUS_EVERY_MS) return
+        val interval = if (confirmAll.pending()) CONFIRM_POLL_MS else DRIVE_STATUS_EVERY_MS
+        if (!force && now - last < interval) return
         meta.putLong(KEY_DRIVE_STATUS_AT, now)
         try {
             val raw = drive.getStatus() ?: return
@@ -336,11 +406,35 @@ class SenderEngine(
             val st = PixelStatus.fromJson(o)
             statusStore.save(st, "drive")
             val arr = o.optJSONArray("changes")
-            if (arr != null) {
-                val items = (0 until arr.length()).map { LedgerItem.fromJson(arr.getJSONObject(it)) }
-                sync.applyChanges(items)
+            val items = if (arr != null) (0 until arr.length()).map { LedgerItem.fromJson(arr.getJSONObject(it)) } else emptyList()
+
+            // 스냅숏: LAN 이 안 되고, 빈틈이 있거나 요청한 스냅숏을 기다리는 중일 때만 읽는다
+            var snap: LedgerSnapshot? = null
+            if (!lanOk) {
+                val seen = meta.getLong(KEY_SNAP_SEEN) ?: 0L
+                val outstanding = snapshotOutstanding(now, UNKNOWN_RESYNC_MS)
+                if (sync.needsFull() || outstanding || !sync.covers(items, st.seq)) {
+                    val s = drive.getLedgerSnapshot()?.let { r -> runCatching { LedgerSnapshot.fromJson(JSONObject(r)) }.getOrNull() }
+                    // 반영 완료 표시(스냅숏 시각·반영한 때)는 applyDriveDoc 가 장부 반영과 같은 트랜잭션에서 남긴다
+                    if (s != null && s.at != seen) snap = s
+                }
             }
-            sync.noteRemoteSeq(st.seq)
+            val complete = sync.applyDriveDoc(snap, items, st.seq, now)
+            if (complete) {
+                // 스냅숏 반영 성공: 대기 표시를 정리한다. 아직 못 따라잡았으면(needsFull) 요청 간격(30분)은 유지해 재요청이 몰리지 않게 한다.
+                meta.putLong(KEY_SYNC_WAIT_SINCE, 0)
+                if (!sync.needsFull()) meta.putLong(KEY_SYNC_REQ_AT, 0)
+            }
+            observeCommandResults(st)
+
+            // 아직 빈틈이 있거나(또는 원인 불명이 남았는데 오래 확인 못 했으면) 전체 동기화 요청(최소 30분 간격)
+            if (!lanOk) {
+                val unknown = ledger.all().count { it.stateEnum == SendState.VANISHED_UNKNOWN }
+                val appliedAt = meta.getLong(KEY_SNAP_APPLIED_AT) ?: 0L
+                val need = sync.needsFull() || (unknown > 0 && now - appliedAt > UNKNOWN_RESYNC_MS)
+                val reqAt = meta.getLong(KEY_SYNC_REQ_AT) ?: 0L
+                if (need && now - reqAt >= SYNC_REQ_MIN_MS) requestFullSync()
+            }
             handleWarnings(st, driveEnabled())
             meta.putLong(KEY_DRIVE_AUTH, 0)
         } catch (e: DriveAuthException) {

@@ -39,6 +39,7 @@ object SenderScheduler {
     private const val NOW = "pr-now"
     private const val MORE = "pr-more"
     private const val RECHECK = "pr-recheck"
+    private const val FOLLOWUP = "pr-followup"
 
     /** 앱이 켜질 때·역할을 고른 뒤 호출: 15분 주기 스캔 + 갤러리 변화 감지 */
     fun ensure(ctx: Context) {
@@ -76,6 +77,13 @@ object SenderScheduler {
             wm.enqueueUniqueWork(
                 RECHECK, ExistingWorkPolicy.REPLACE,
                 OneTimeWorkRequestBuilder<SendWorker>().setInitialDelay(70, TimeUnit.SECONDS).build(),
+            )
+        }
+        // 모두 확정 결과·스냅숏을 기다리는 중이면 1분 뒤 한 번 더(엔진이 완료·실패·1시간 만료에서 followUpSoon=false 로 멈춘다)
+        if (r.followUpSoon) {
+            wm.enqueueUniqueWork(
+                FOLLOWUP, ExistingWorkPolicy.REPLACE,
+                OneTimeWorkRequestBuilder<SendWorker>().setInitialDelay(60, TimeUnit.SECONDS).build(),
             )
         }
         armTrigger(ctx)
