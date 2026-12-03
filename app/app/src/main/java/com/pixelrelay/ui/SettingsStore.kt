@@ -39,6 +39,7 @@ class SettingsStore(private val ctx: Context) {
         private val PAIR_HOST = stringPreferencesKey("pairHost")
         private val PAIR_KEY = stringPreferencesKey("pairKey")
         private val RECV_KEYS = stringSetPreferencesKey("receiverPairedKeys")
+        private val RECV_DEVICES = stringSetPreferencesKey("receiverPairedDevices")
     }
 
     // ---- 설정 마법사(역할별): 본 적 있는지, 수동 단계 체크 ----
@@ -111,9 +112,17 @@ class SettingsStore(private val ctx: Context) {
     suspend fun receiverKeys(): List<ByteArray> =
         (ds.data.first()[RECV_KEYS] ?: emptySet()).map { Base64.getDecoder().decode(it) }
 
-    suspend fun addReceiverKey(key: ByteArray) {
-        ds.edit { it[RECV_KEYS] = (it[RECV_KEYS] ?: emptySet()) + Base64.getEncoder().encodeToString(key) }
+    /** 키와 함께(이름을 알면) 짝지은 폰 목록에도 남긴다. 키 저장 방식은 그대로다. */
+    suspend fun addReceiverKey(key: ByteArray, deviceName: String? = null, nowMs: Long = System.currentTimeMillis()) {
+        ds.edit {
+            it[RECV_KEYS] = (it[RECV_KEYS] ?: emptySet()) + Base64.getEncoder().encodeToString(key)
+            if (deviceName != null) it[RECV_DEVICES] = (it[RECV_DEVICES] ?: emptySet()) + com.pixelrelay.core.PairedDevice.encode(deviceName, nowMs)
+        }
     }
+
+    /** 짝지은 폰 목록(최근 연결 순). 이름 없이 짝지은 옛 키는 목록에 없다. */
+    suspend fun receiverDevices(): List<com.pixelrelay.core.PairedDevice> =
+        (ds.data.first()[RECV_DEVICES] ?: emptySet()).mapNotNull { com.pixelrelay.core.PairedDevice.decode(it) }.sortedByDescending { it.pairedAtMs }
 }
 
 /** 받는 쪽 서버가 쓰는 짝지은 키 저장소(DataStore 위). 서버 스레드에서 호출되므로 blocking. */
@@ -121,7 +130,7 @@ class DataStorePairedKeys(private val store: SettingsStore) : PairedKeys {
     @Volatile private var cache: List<ByteArray>? = null
 
     override fun add(deviceName: String, key: ByteArray) {
-        runBlocking { store.addReceiverKey(key) }
+        runBlocking { store.addReceiverKey(key, deviceName) }
         cache = null
     }
 

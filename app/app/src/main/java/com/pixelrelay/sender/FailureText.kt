@@ -8,7 +8,7 @@ import java.net.UnknownHostException
 /** 연결·전송 실패를 영어 예외 문구 대신 원인별 한글로 바꾼다(순수 함수). */
 object FailureText {
     private const val NO_RESPONSE = "픽셀이 응답하지 않습니다. 두 폰이 같은 와이파이인지, 픽셀 앱이 켜져 있는지 확인하세요."
-    private const val NO_LOCAL_PERM = "로컬 네트워크 권한이 없어 픽셀에 연결하지 못했습니다. '연결' 탭의 권한에서 로컬 네트워크를 허용하세요."
+    private const val NO_LOCAL_PERM = "로컬 네트워크 권한이 없어 픽셀에 연결하지 못했습니다. 설정의 '고급 > 권한'에서 로컬 네트워크를 허용하세요."
 
     private fun isConnectFailure(e: Throwable): Boolean {
         var c: Throwable? = e

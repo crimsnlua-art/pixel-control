@@ -190,6 +190,10 @@ interface RecvDao {
     @Query("SELECT MAX(MAX(IFNULL(tConfirmed,0)), MAX(IFNULL(tVanished,0))) FROM recv_entry")
     suspend fun lastPhotosActivity(): Long?
 
+    /** 마지막으로 파일 받기를 시작한 시각(ms, 없으면 null). 받는 픽셀 홈 화면용. */
+    @Query("SELECT MAX(tReceiving) FROM recv_entry")
+    suspend fun lastReceived(): Long?
+
     @Query("SELECT MIN(tPublished) FROM recv_entry WHERE state = 'PUBLISHED'")
     suspend fun oldestPublished(): Long?
 

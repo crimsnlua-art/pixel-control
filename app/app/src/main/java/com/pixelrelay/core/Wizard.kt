@@ -51,7 +51,7 @@ object WizardSteps {
             "접근성 설정에서 '픽셀중계'를 켜면, 업로드가 끝난 뒤 포토의 '여유 공간 … 확보' 버튼을 앱이 대신 눌러 줍니다. 이 서비스는 구글 포토 화면만 보고, 우리 앱이 공간 확보를 시작했을 때만 그 버튼 하나를 누릅니다. 꺼 두면 공간 확보를 사람이 눌러야 합니다.",
             StepKind.AUTO, Shortcut.ACCESSIBILITY, "설정 > 접근성 > 설치된 서비스(또는 다운로드한 앱) > 픽셀중계 를 켜 주세요."),
         WizardStep(WizardIds.GOOGLE, "구글 계정 연결", "집 밖 전송과 상태 확인에 씁니다. 주력 폰과 같은 구글 계정으로 연결하세요.", StepKind.AUTO),
-        WizardStep(WizardIds.PAIRING, "짝짓기", "'짝짓기' 탭의 6자리 코드를 주력 폰에서 입력하면 끝납니다.", StepKind.AUTO),
+        WizardStep(WizardIds.PAIRING, "보낼 폰 연결", "'연결된 폰' 탭의 '새 폰 연결' 화면을 보낼 폰에서 QR 로 찍거나 6자리 숫자를 입력하면 끝납니다.", StepKind.AUTO),
     )
 
     private fun sender() = listOf(
@@ -62,7 +62,7 @@ object WizardSteps {
             "주력 폰이 먼저 올리면 구글 용량이 차감됩니다. 이 폰의 구글 포토 백업을 꺼 주세요.", StepKind.MANUAL, Shortcut.OPEN_PHOTOS,
             "구글 포토 앱 > 프로필 > 포토 설정 > 백업 을 끄세요."),
         WizardStep(WizardIds.GOOGLE, "구글 계정 연결", "집 밖 전송에 씁니다. 픽셀과 같은 구글 계정으로 연결하세요.", StepKind.AUTO),
-        WizardStep(WizardIds.PAIRING, "픽셀 짝짓기", "픽셀 앱의 6자리 코드를 '연결' 탭에 입력하세요.", StepKind.AUTO),
+        WizardStep(WizardIds.PAIRING, "픽셀 연결", "픽셀 앱의 '새 폰 연결' 화면을 설정의 '픽셀 연결'에서 QR 로 찍거나 6자리 숫자를 입력하세요.", StepKind.AUTO),
     )
 }
 

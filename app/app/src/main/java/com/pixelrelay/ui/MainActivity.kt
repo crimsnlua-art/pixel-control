@@ -14,6 +14,15 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -54,7 +63,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         Graph.init(this)
         Notifs.ensureChannels(this)
-        setContent { MaterialTheme { Root() } }
+        setContent { PixelTheme { Root() } }
     }
 }
 
@@ -75,35 +84,41 @@ private fun RolePicker() {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val canReceive = Build.VERSION.SDK_INT <= 29
-    Column(Modifier.padding(24.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Text("픽셀중계", style = MaterialTheme.typography.headlineMedium)
-        Text("이 기기의 역할을 고르세요.")
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("보내기 (주력 폰)", style = MaterialTheme.typography.titleMedium)
-                Text("찍은 사진·영상을 원본 그대로 픽셀로 보냅니다. 집 와이파이에서는 직접, 그 밖에서는 구글 드라이브를 거칩니다.")
-                Button(onClick = {
-                    scope.launch {
-                        Graph.settings.setRole(SettingsStore.ROLE_SENDER)
-                        SenderScheduler.ensure(ctx)
-                    }
-                }) { Text("이 기기를 보내기로 사용") }
-            }
-        }
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("받기 (픽셀 1세대)", style = MaterialTheme.typography.titleMedium)
-                Text("받은 파일을 Pictures/PixelRelay 에 두고, 구글 포토가 올리도록 합니다. 안드로이드 10 이하 기기에서만 고를 수 있습니다.")
-                Button(enabled = canReceive, onClick = {
-                    scope.launch {
-                        Graph.settings.setRole(SettingsStore.ROLE_RECEIVER)
-                        ReceiverService.start(ctx)
-                    }
-                }) { Text("이 기기를 받기로 사용") }
-                if (!canReceive) Text("이 기기는 안드로이드 ${Build.VERSION.RELEASE} 라서 받기를 고를 수 없습니다(상시 서버 제한).", color = MaterialTheme.colorScheme.error)
-            }
-        }
+    RolePickerContent(
+        canReceive = canReceive, androidRelease = Build.VERSION.RELEASE,
+        onSender = { scope.launch { Graph.settings.setRole(SettingsStore.ROLE_SENDER); SenderScheduler.ensure(ctx) } },
+        onReceiver = { scope.launch { Graph.settings.setRole(SettingsStore.ROLE_RECEIVER); ReceiverService.start(ctx) } },
+    )
+}
+
+@Composable
+fun RolePickerContent(canReceive: Boolean, androidRelease: String, onSender: () -> Unit, onReceiver: () -> Unit) {
+    Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Text("픽셀중계", fontSize = 30.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 24.dp))
+        Text("이 폰은 무엇인가요?", fontSize = 16.sp, color = Color(0xFF5F5E5A))
+        RoleCard("사진을 보낼 폰", "찍은 사진·영상을 원본 그대로 픽셀로 보냅니다.", Pr.Blue, Pr.BlueSoft, true, onSender)
+        RoleCard("받는 픽셀", "받은 사진을 구글 포토에 올리고, 올라간 것은 자동으로 비웁니다.", Pr.TealDark, Pr.TealSoft, canReceive, onReceiver)
+        if (!canReceive) Text("이 기기는 안드로이드 $androidRelease 라서 받는 픽셀로 쓸 수 없습니다(상시 서버 제한).", color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
     }
+}
+
+@Composable
+private fun RoleCard(title: String, body: String, color: Color, soft: Color, enabled: Boolean, onClick: () -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(if (enabled) soft else Color(0xFFEDEBE4))
+            .clickable(enabled = enabled, onClick = onClick).padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(title, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = if (enabled) color else Color(0xFF888780))
+        Text(body, fontSize = 14.sp, color = Color(0xFF444441))
+        Text(if (enabled) "이 폰으로 정하기 ›" else "고를 수 없음", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = if (enabled) color else Color(0xFF888780))
+    }
+}
+
+@Preview(showBackground = true, widthDp = 360, heightDp = 700, name = "역할 고르기")
+@Composable
+private fun RolePickerPreview() {
+    PixelTheme { RolePickerContent(true, "10", {}, {}) }
 }
 
 // ---------------- 공용 도우미 ----------------
